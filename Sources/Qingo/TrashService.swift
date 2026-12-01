@@ -68,20 +68,23 @@ struct TrashService {
     /// Call off the main actor.
     static func moveAll(_ items: [ScanItem], policy: SafetyPolicy,
                         onCurrentItem: @Sendable (String) async -> Void = { _ in },
+                        onCompletedItem: @Sendable (String, Int64, Bool) async -> Void = { _, _, _ in },
                         progress: @Sendable (Int) async -> Void = { _ in }) async -> CleanupOutcome {
-        await runBatch(items, policy: policy, directPurge: false, onCurrentItem: onCurrentItem, progress: progress)
+        await runBatch(items, policy: policy, directPurge: false, onCurrentItem: onCurrentItem, onCompletedItem: onCompletedItem, progress: progress)
     }
 
     /// Directly purges pure regenerable caches so APFS free space increases immediately.
     /// Never accepts decided items (large files, backups, dependencies). Call off the main actor.
     static func purgeAll(_ items: [ScanItem], policy: SafetyPolicy,
                          onCurrentItem: @Sendable (String) async -> Void = { _ in },
+                         onCompletedItem: @Sendable (String, Int64, Bool) async -> Void = { _, _, _ in },
                          progress: @Sendable (Int) async -> Void = { _ in }) async -> CleanupOutcome {
-        await runBatch(items, policy: policy, directPurge: true, onCurrentItem: onCurrentItem, progress: progress)
+        await runBatch(items, policy: policy, directPurge: true, onCurrentItem: onCurrentItem, onCompletedItem: onCompletedItem, progress: progress)
     }
 
     private static func runBatch(_ items: [ScanItem], policy: SafetyPolicy, directPurge: Bool,
                                  onCurrentItem: @Sendable (String) async -> Void,
+                                 onCompletedItem: @Sendable (String, Int64, Bool) async -> Void,
                                  progress: @Sendable (Int) async -> Void) async -> CleanupOutcome {
         var outcome = CleanupOutcome()
         outcome.openApps = await MainActor.run { ItemPresentation.runningOwners(for: items, home: policy.home) }
@@ -102,11 +105,13 @@ struct TrashService {
                     outcome.purgedCount += 1
                     let add = outcome.purgedBytes.addingReportingOverflow(clearing.cleanupBytes)
                     outcome.purgedBytes = add.overflow ? Int64.max : add.partialValue
+                    await onCompletedItem(clearing.name, clearing.cleanupBytes, false)
                 } else {
                     let trashed = try service.moveToTrash(item)
                     outcome.moved.append(TrashedItem(item: clearing, trashed: trashed))
                     let addition = outcome.bytes.addingReportingOverflow(clearing.cleanupBytes)
                     outcome.bytes = addition.overflow ? Int64.max : addition.partialValue
+                    await onCompletedItem(clearing.name, clearing.cleanupBytes, true)
                 }
             } catch TrashError.gone {
                 outcome.gone.append(item.id)

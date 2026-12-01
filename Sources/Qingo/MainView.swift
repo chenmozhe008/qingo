@@ -34,19 +34,49 @@ struct MainView: View {
                 } else if store.tool == .dev {
                     DevProjectsView(store: store.dev, appearance: store.appearance)
                 } else {
-                    switch store.destination {
-                    case .overview:
-                        SmartCleanPage(store: store)
-                    case .spaceLens:
-                        SpaceLensPage(store: store)
-                    case .clutter:
-                        ClutterPage(store: store)
-                    case .chatAI:
-                        ChatAndAIPage(store: store)
-                    case .devMaintenance:
-                        DevMaintenancePage(store: store)
-                    case .apps:
-                        AppsAndSystemPage(store: store)
+                    VStack(spacing: 0) {
+                        if let backDest = store.returnDestination, store.destination != backDest {
+                            HStack(spacing: 10) {
+                                Button {
+                                    store.navigate(to: backDest)
+                                } label: {
+                                    Label("返回\(backDest.rawValue)", systemImage: "chevron.left")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                                .keyboardShortcut("[", modifiers: .command)
+                                Text("当前从「\(backDest.rawValue)」进入")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.ink3)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 28)
+                            .padding(.top, 14)
+                            .padding(.bottom, 10)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(Theme.line).frame(height: 1)
+                            }
+                        }
+
+                        Group {
+                            switch store.destination {
+                            case .overview:
+                                SmartCleanPage(store: store, mode: .quick)
+                            case .deepCheck:
+                                SmartCleanPage(store: store, mode: .deep)
+                            case .spaceLens:
+                                SpaceLensPage(store: store)
+                            case .clutter:
+                                ClutterPage(store: store)
+                            case .chatAI:
+                                ChatAndAIPage(store: store)
+                            case .devMaintenance:
+                                DevMaintenancePage(store: store)
+                            case .apps:
+                                AppsAndSystemPage(store: store)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
@@ -393,8 +423,8 @@ struct MainView: View {
     // MARK: Sidebar
 
     private var sidebar: some View {
-        let coreDestinations: [AppDestination] = [.overview, .spaceLens, .clutter]
-        let specialDestinations: [AppDestination] = [.chatAI, .devMaintenance, .apps]
+        let scanDestinations = AppDestination.scanDestinations
+        let toolDestinations = AppDestination.toolDestinations
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
                 brandIcon(38).shadow(color: .black.opacity(0.12), radius: 3, y: 1)
@@ -408,17 +438,31 @@ struct MainView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    sidebarSectionTitle("常用清理")
-                    ForEach(coreDestinations) { dest in
-                        let active = !store.showingHistory && !store.showingGrowth && store.tool != .dev && store.destination == dest
-                        let badge = dest == .overview && store.selectedCacheBytes > 0 ? ByteFormat.string(store.selectedCacheBytes) : nil
+                    sidebarSectionTitle("扫描清理")
+                    ForEach(scanDestinations) { dest in
+                        let isSpecialtyChild = (store.destination == .chatAI || store.destination == .devMaintenance)
+                        let active = !store.showingHistory && !store.showingGrowth && store.tool != .dev && (
+                            store.destination == dest || (dest == .deepCheck && isSpecialtyChild)
+                        )
+                        let badge: String? = {
+                            if dest == .overview {
+                                if store.isCleaning && store.destination == .overview { return "清理中" }
+                                if store.result?.isQuickScan == true, store.selectedCacheBytes > 0 {
+                                    return ByteFormat.string(store.selectedCacheBytes)
+                                }
+                            } else if dest == .deepCheck {
+                                if store.isCleaning && store.destination == .deepCheck { return "清理中" }
+                                if let res = store.result, !res.isQuickScan { return "全盘" }
+                            }
+                            return nil
+                        }()
                         sidebarActionRow(dest.rawValue, icon: dest.symbol, tint: dest.tint, badge: badge, active: active) {
                             store.navigate(to: dest)
                         }
                     }
 
-                    sidebarSectionTitle("分类清理").padding(.top, 8)
-                    ForEach(specialDestinations) { dest in
+                    sidebarSectionTitle("独立工具").padding(.top, 10)
+                    ForEach(toolDestinations) { dest in
                         let active = !store.showingHistory && !store.showingGrowth && store.tool != .dev && store.destination == dest
                         sidebarActionRow(dest.rawValue, icon: dest.symbol, tint: dest.tint, badge: nil, active: active) {
                             store.navigate(to: dest)

@@ -1,32 +1,40 @@
 import SwiftUI
 
-/// Single source of truth for top-level navigation in Qingo 5.0 (6 zero-overlap sections).
+/// Single source of truth for navigation in Qingo.
+/// Sidebar surfaces 5 streamlined entries across 2 groups; deep-scan specialty pages (.chatAI, .devMaintenance)
+/// open seamlessly from 「深度体检」 cards with one-click back navigation.
 enum AppDestination: String, CaseIterable, Identifiable, Sendable {
-    case overview = "智能体检"
+    case overview = "快速清理"
+    case deepCheck = "深度体检"
     case spaceLens = "空间透视"
     case clutter = "大文件与重复项"
     case chatAI = "社交与影视创作"
     case devMaintenance = "开发与 AI 工具"
-    case apps = "应用与系统维护"
+    case apps = "应用卸载"
 
     var id: Self { self }
 
+    static let scanDestinations: [AppDestination] = [.overview, .deepCheck]
+    static let toolDestinations: [AppDestination] = [.spaceLens, .clutter, .apps]
+
     var symbol: String {
         switch self {
-        case .overview: "sparkles"
+        case .overview: "bolt.fill"
+        case .deepCheck: "scope"
         case .spaceLens: "chart.pie.fill"
         case .clutter: "doc.on.doc.fill"
         case .chatAI: "bubble.left.and.bubble.right.fill"
         case .devMaintenance: "hammer.fill"
-        case .apps: "slider.horizontal.3"
+        case .apps: "square.grid.2x2.fill"
         }
     }
 
     var tint: Color {
         switch self {
         case .overview: Theme.blue
-        case .spaceLens: Theme.violet
-        case .clutter: Theme.indigo
+        case .deepCheck: Theme.indigo
+        case .spaceLens: Theme.cyan
+        case .clutter: Theme.violet
         case .chatAI: Theme.green
         case .devMaintenance: Theme.amber
         case .apps: Theme.orange

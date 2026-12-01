@@ -78,6 +78,7 @@ final class ScanStore: ObservableObject {
     @Published var isPurging = false
     @Published var isQuittingBrowsers = false
     @Published var destination: AppDestination = .overview
+    @Published var returnDestination: AppDestination? = nil
     @Published var clutterTab: ClutterTab = .large
     @Published var chatAITab: ChatAITab = .chat
     @Published var devMaintenanceTab: DevMaintenanceTab = .ai
@@ -159,10 +160,29 @@ final class ScanStore: ObservableObject {
             SpaceAlert.sync(userInitiated: spaceAlertEnabled)
         }
     }
+    struct RecentCleanedEntry: Identifiable, Equatable {
+        let id = UUID()
+        let name: String
+        let bytes: Int64
+        let movedToTrash: Bool
+    }
+
     @Published var isCleaning = false
     @Published var cleanedCount = 0
     @Published var cleaningTotalCount = 0
     @Published var cleaningCurrentItem = ""
+    @Published var cleaningCurrentBytes: Int64 = 0
+    @Published var cleanedBytes: Int64 = 0
+    @Published var recentCleanedItems: [RecentCleanedEntry] = []
+
+    func recordCleanedItem(name: String, bytes: Int64, movedToTrash: Bool) {
+        let add = cleanedBytes.addingReportingOverflow(max(bytes, 0))
+        cleanedBytes = add.overflow ? Int64.max : add.partialValue
+        recentCleanedItems.insert(RecentCleanedEntry(name: name, bytes: bytes, movedToTrash: movedToTrash), at: 0)
+        if recentCleanedItems.count > 4 {
+            recentCleanedItems.removeLast(recentCleanedItems.count - 4)
+        }
+    }
     @Published var filter: ItemFilter = .caches {
         didSet { UserDefaults.standard.set(filter.rawValue, forKey: Keys.lastFilter) }
     }
@@ -259,8 +279,14 @@ final class ScanStore: ObservableObject {
         }
     }
 
-    func navigate(to dest: AppDestination) {
+    func openFromOverview(_ dest: AppDestination) {
+        let origin: AppDestination = (destination == .deepCheck) ? .deepCheck : .overview
+        navigate(to: dest, returnTo: origin)
+    }
+
+    func navigate(to dest: AppDestination, returnTo: AppDestination? = nil) {
         guard !isScanning, !isCleaning else { return }
+        returnDestination = (returnTo != nil && returnTo != dest) ? returnTo : nil
         destination = dest
         showingHistory = false
         showingGrowth = false
@@ -273,16 +299,28 @@ final class ScanStore: ObservableObject {
             tool = nil
             showingSpaceMap = false
             showingOverview = true
-            if result == nil && hasHistory {
+            if result == nil || result?.isQuickScan == false {
                 setRoot(policy.home)
-                if FileManager.default.fileExists(atPath: resultURL(for: "overview").path) {
-                    unifiedOverviewMode = true
-                    quickMode = false
-                } else {
-                    unifiedOverviewMode = false
-                    quickMode = true
-                }
+                unifiedOverviewMode = false
+                quickMode = true
                 showSavedResult()
+            }
+            if reconciler.report == nil && !reconciler.isScanning {
+                reconciler.refreshUserBlackHoles()
+            }
+        case .deepCheck:
+            tool = nil
+            showingSpaceMap = false
+            showingOverview = true
+            if result == nil || result?.isQuickScan == true {
+                setRoot(policy.home)
+                unifiedOverviewMode = true
+                quickMode = false
+                if FileManager.default.fileExists(atPath: resultURL(for: "overview").path) {
+                    showSavedResult()
+                } else {
+                    result = nil
+                }
             }
             if reconciler.report == nil && !reconciler.isScanning {
                 reconciler.refreshUserBlackHoles()
@@ -702,7 +740,10 @@ final class ScanStore: ObservableObject {
         isCleaning = true
         cleanedCount = 0
         cleaningTotalCount = totalCount
+        cleanedBytes = 0
+        recentCleanedItems = []
         cleaningCurrentItem = directItems.first?.name ?? reversibleItems.first?.name ?? orphanGroups.first?.id ?? ""
+        cleaningCurrentBytes = directItems.first?.cleanupBytes ?? reversibleItems.first?.cleanupBytes ?? orphanTraces.first?.bytes ?? 0
         message = nil
         cleanupReport = nil
         failureReasons = [:]
@@ -718,6 +759,8 @@ final class ScanStore: ObservableObject {
         )
         let base1 = directItems.count
         let base2 = base1 + reversibleItems.count
+        let directBytesByName = Dictionary(directItems.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
+        let reversibleBytesByName = Dictionary(reversibleItems.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
 
         Task.detached(priority: .userInitiated) { [weak self] in
             let purgeOutcome: CleanupOutcome
@@ -728,7 +771,14 @@ final class ScanStore: ObservableObject {
                     directItems,
                     policy: scanPolicy,
                     onCurrentItem: { name in
-                        await MainActor.run { self?.cleaningCurrentItem = name }
+                        let bytes = directBytesByName[name] ?? 0
+                        await MainActor.run {
+                            self?.cleaningCurrentItem = name
+                            self?.cleaningCurrentBytes = bytes
+                        }
+                    },
+                    onCompletedItem: { name, bytes, moved in
+                        await MainActor.run { self?.recordCleanedItem(name: name, bytes: bytes, movedToTrash: moved) }
                     },
                     progress: { count in
                         await MainActor.run { self?.cleanedCount = count }
@@ -744,7 +794,14 @@ final class ScanStore: ObservableObject {
                     reversibleItems,
                     policy: scanPolicy,
                     onCurrentItem: { name in
-                        await MainActor.run { self?.cleaningCurrentItem = name }
+                        let bytes = reversibleBytesByName[name] ?? 0
+                        await MainActor.run {
+                            self?.cleaningCurrentItem = name
+                            self?.cleaningCurrentBytes = bytes
+                        }
+                    },
+                    onCompletedItem: { name, bytes, moved in
+                        await MainActor.run { self?.recordCleanedItem(name: name, bytes: bytes, movedToTrash: moved) }
                     },
                     progress: { count in
                         await MainActor.run { self?.cleanedCount = base1 + count }
@@ -759,18 +816,24 @@ final class ScanStore: ObservableObject {
             if !orphanTraces.isEmpty {
                 let installerService = AppUninstaller(policy: scanPolicy)
                 for (index, trace) in orphanTraces.enumerated() {
-                    await MainActor.run { self?.cleaningCurrentItem = trace.url.lastPathComponent }
+                    let traceName = trace.url.lastPathComponent
+                    let traceBytes = trace.bytes
+                    await MainActor.run {
+                        self?.cleaningCurrentItem = traceName
+                        self?.cleaningCurrentBytes = traceBytes
+                    }
                     do {
                         _ = try installerService.moveTrace(trace, of: nil)
                         orphanMovedPaths.insert(trace.url.path)
-                        orphanMovedEntries.append((trace.url, trace.bytes))
-                        let add = orphanMovedBytes.addingReportingOverflow(trace.bytes)
+                        orphanMovedEntries.append((trace.url, traceBytes))
+                        let add = orphanMovedBytes.addingReportingOverflow(traceBytes)
                         orphanMovedBytes = add.overflow ? Int64.max : add.partialValue
+                        await MainActor.run { self?.recordCleanedItem(name: traceName, bytes: traceBytes, movedToTrash: true) }
                     } catch {
                         orphanFailures.append(
                             CleanupReport.Failure(
                                 id: trace.url,
-                                name: trace.url.lastPathComponent,
+                                name: traceName,
                                 reason: TrashService.reason(for: error)
                             )
                         )
@@ -783,6 +846,7 @@ final class ScanStore: ObservableObject {
                 guard let self else { return }
                 self.isCleaning = false
                 self.cleaningCurrentItem = ""
+                self.cleaningCurrentBytes = 0
                 if !orphanTraces.isEmpty {
                     self.uninstaller.applyRemovedOrphans(movedPaths: orphanMovedPaths)
                 }
@@ -1105,8 +1169,9 @@ final class ScanStore: ObservableObject {
         }
         // A location opens its own page; the overview is the whole Mac.
         showScanDetail()
-        if isCurrentScope(url, quick: quick), result != nil { return }
+        if !unifiedOverviewMode, isCurrentScope(url, quick: quick), result != nil { return }
         setRoot(quick ? policy.home : url)
+        unifiedOverviewMode = false
         quickMode = quick
         showSavedResult()
     }
@@ -1129,6 +1194,8 @@ final class ScanStore: ObservableObject {
     }
 
     func scanKnownCaches() {
+        destination = .overview
+        returnDestination = nil
         setRoot(policy.home)
         quickMode = true
         unifiedOverviewMode = false
@@ -1138,6 +1205,8 @@ final class ScanStore: ObservableObject {
     /// Full-Home Deep Scan: collects caches, dev artifacts across ~/Coding & user directories,
     /// ≥100 MB large files, installers, creator caches, leftovers, diagnostics, and snapshots in one flow.
     func scanOverview() {
+        destination = .deepCheck
+        returnDestination = nil
         setRoot(policy.home)
         quickMode = false
         unifiedOverviewMode = true
@@ -1648,21 +1717,14 @@ final class ScanStore: ObservableObject {
             saveResult(value)
             try? FileManager.default.removeItem(at: legacy)
         }
-        guard let key = UserDefaults.standard.string(forKey: Keys.lastScope) else { return }
-        if key == "overview" {
-            unifiedOverviewMode = true
-            quickMode = false
-            root = policy.home
-        } else if key == "quick" {
-            unifiedOverviewMode = false
-            quickMode = true
-            root = policy.home
-        } else {
-            unifiedOverviewMode = false
-            quickMode = false
-            root = URL(fileURLWithPath: key)
+        // On launch always land on 「快速清理」 (.overview); 「深度体检」 restores its own saved overview result when opened.
+        unifiedOverviewMode = false
+        quickMode = true
+        root = policy.home
+        destination = .overview
+        if FileManager.default.fileExists(atPath: resultURL(for: "quick").path) {
+            showSavedResult()
         }
-        showSavedResult()
     }
 
     // MARK: Cleanup
@@ -1675,11 +1737,15 @@ final class ScanStore: ObservableObject {
         isCleaning = true
         cleanedCount = 0
         cleaningTotalCount = items.count
+        cleanedBytes = 0
+        recentCleanedItems = []
         cleaningCurrentItem = items.first?.name ?? ""
+        cleaningCurrentBytes = items.first?.cleanupBytes ?? 0
         message = nil
         cleanupReport = nil
         let scanPolicy = SafetyPolicy(home: policy.home,
                                       extraProtected: policy.extraProtectedRoots + ignoredPaths.map { URL(fileURLWithPath: $0) })
+        let bytesByName = Dictionary(items.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
         failureReasons = [:]
         undoable = []
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -1687,7 +1753,14 @@ final class ScanStore: ObservableObject {
                 items,
                 policy: scanPolicy,
                 onCurrentItem: { name in
-                    await MainActor.run { self?.cleaningCurrentItem = name }
+                    let bytes = bytesByName[name] ?? 0
+                    await MainActor.run {
+                        self?.cleaningCurrentItem = name
+                        self?.cleaningCurrentBytes = bytes
+                    }
+                },
+                onCompletedItem: { name, bytes, moved in
+                    await MainActor.run { self?.recordCleanedItem(name: name, bytes: bytes, movedToTrash: moved) }
                 },
                 progress: { count in
                     await MainActor.run { self?.cleanedCount = count }
@@ -1697,6 +1770,7 @@ final class ScanStore: ObservableObject {
                 guard let self else { return }
                 self.isCleaning = false
                 self.cleaningCurrentItem = ""
+                self.cleaningCurrentBytes = 0
                 let removedIDs = Set(outcome.purgedIDs + outcome.gone)
                 self.selectedCleanupIDs.subtract(removedIDs)
                 self.updateResult(removing: removedIDs, adding: [])
@@ -1721,11 +1795,15 @@ final class ScanStore: ObservableObject {
         isCleaning = true
         cleanedCount = 0
         cleaningTotalCount = items.count
+        cleanedBytes = 0
+        recentCleanedItems = []
         cleaningCurrentItem = items.first?.name ?? ""
+        cleaningCurrentBytes = items.first?.cleanupBytes ?? 0
         message = nil
         cleanupReport = nil
         let scanPolicy = SafetyPolicy(home: policy.home,
                                       extraProtected: policy.extraProtectedRoots + ignoredPaths.map { URL(fileURLWithPath: $0) })
+        let bytesByName = Dictionary(items.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
         failureReasons = [:]
         undoable = []
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -1733,7 +1811,14 @@ final class ScanStore: ObservableObject {
                 items,
                 policy: scanPolicy,
                 onCurrentItem: { name in
-                    await MainActor.run { self?.cleaningCurrentItem = name }
+                    let bytes = bytesByName[name] ?? 0
+                    await MainActor.run {
+                        self?.cleaningCurrentItem = name
+                        self?.cleaningCurrentBytes = bytes
+                    }
+                },
+                onCompletedItem: { name, bytes, moved in
+                    await MainActor.run { self?.recordCleanedItem(name: name, bytes: bytes, movedToTrash: moved) }
                 },
                 progress: { count in
                     await MainActor.run { self?.cleanedCount = count }
@@ -1743,6 +1828,7 @@ final class ScanStore: ObservableObject {
                 guard let self else { return }
                 self.isCleaning = false
                 self.cleaningCurrentItem = ""
+                self.cleaningCurrentBytes = 0
                 let removedIDs = Set(outcome.moved.map(\.item.id) + outcome.gone)
                 self.selectedCleanupIDs.subtract(removedIDs)
                 self.cachedFullLargeItems.removeAll { removedIDs.contains($0.id) }

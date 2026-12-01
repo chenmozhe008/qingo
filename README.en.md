@@ -29,6 +29,7 @@ Qingo (小清) is a native SwiftUI app with light, dark and automatic appearance
 
 ## Highlights
 
+- **Quick Clean & Deep Check**: a streamlined 5-entry sidebar (Quick Clean, Deep Check, Space Lens, Large Files & Duplicates, App Uninstaller). Quick Clean clears everyday caches in seconds; Deep Check maps caches, large files, duplicates, dev tools, chat apps, leftovers and hidden system space with one-click back navigation from specialty views
 - **AI coding tools**: Cursor, Claude Code, Codex, WorkBuddy, CodeBuddy, Trae, Qoder and other AI coding and agent tools, plus local models such as Ollama and LM Studio. Runtime files, downloaded packages, UI caches and logs are cleared; conversations, workspaces, extensions and models are kept
 - **Video and design software**: CapCut (Jianying), DaVinci Resolve, After Effects, Premiere Pro, Final Cut Pro, Blender and more. CapCut caches, the AE disk cache and the Adobe media cache are cleared directly; for DaVinci Resolve and Final Cut Pro render caches, Qingo shows where to clear them inside the app. Projects, drafts and footage are kept
 - **One-click cleaning**: only caches that rebuild automatically are listed, all selected by default. Cleaning works even while the apps are running. Files are moved to the Trash and can be restored; the Trash is never emptied automatically

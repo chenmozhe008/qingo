@@ -386,7 +386,9 @@ struct CleanupEngineTests {
     }
 
     @Test @MainActor func zeroOverlapSixSectionArchitectureAndUnifiedModules() {
-        #expect(AppDestination.allCases.count == 6)
+        #expect(AppDestination.allCases.count == 7)
+        #expect(AppDestination.scanDestinations == [.overview, .deepCheck])
+        #expect(AppDestination.toolDestinations == [.spaceLens, .clutter, .apps])
         #expect(ChatAITab.allCases == [.chat, .creative])
         #expect(DevMaintenanceTab.allCases == [.ai, .projects, .cli])
         #expect(AppsSystemTab.allCases == [.apps, .leftovers, .system])
@@ -400,6 +402,13 @@ struct CleanupEngineTests {
         #expect(quickModules.count == 3)
 
         let store = ScanStore()
+        store.navigate(to: .deepCheck)
+        store.openFromOverview(.devMaintenance)
+        #expect(store.destination == .devMaintenance)
+        #expect(store.returnDestination == .deepCheck)
+        store.navigate(to: .deepCheck)
+        #expect(store.returnDestination == nil)
+
         store.openSentinelOrphans()
         #expect(store.destination == .apps)
         #expect(store.appsSystemTab == .leftovers)
