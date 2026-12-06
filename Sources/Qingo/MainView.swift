@@ -25,7 +25,9 @@ struct MainView: View {
                 .opacity(store.isScanning ? 0.82 : 1)
                 .animation(.easeOut(duration: 0.18), value: store.isScanning)
             Group {
-                if store.showingHistory, !store.isScanning {
+                if store.showingSettings, !store.isScanning {
+                    SettingsPage(store: store)
+                } else if store.showingHistory, !store.isScanning {
                     CleanupHistoryView(store: store)
                 } else if store.showingGrowth, !store.isScanning, let growth = store.spaceGrowth {
                     growthPage(growth)
@@ -36,23 +38,30 @@ struct MainView: View {
                 } else {
                     VStack(spacing: 0) {
                         if let backDest = store.returnDestination, store.destination != backDest {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 12) {
                                 Button {
                                     store.navigate(to: backDest)
                                 } label: {
-                                    Label("返回\(backDest.rawValue)", systemImage: "chevron.left")
-                                        .font(.system(size: 12.5, weight: .semibold))
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "chevron.left")
+                                            .font(.system(size: 12, weight: .bold))
+                                        Text("返回\(backDest.rawValue)")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(Theme.blue))
                                 }
-                                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                                .buttonStyle(.plain)
                                 .keyboardShortcut("[", modifiers: .command)
-                                Text("当前从「\(backDest.rawValue)」进入")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.ink3)
+
                                 Spacer()
                             }
                             .padding(.horizontal, 28)
-                            .padding(.top, 14)
-                            .padding(.bottom, 10)
+                            .padding(.top, 20)
+                            .padding(.bottom, 12)
+                            .background(Theme.fill(0.03))
                             .overlay(alignment: .bottom) {
                                 Rectangle().fill(Theme.line).frame(height: 1)
                             }
@@ -96,6 +105,8 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.refreshFullDiskAccess()
             store.refreshBrowserAvailability()
+            store.reconcileExternallyRemovedItems()
+            store.refreshRuntimeSpace()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
             .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification))
@@ -438,10 +449,10 @@ struct MainView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    sidebarSectionTitle("扫描清理")
+                    sidebarSectionTitle("清理")
                     ForEach(scanDestinations) { dest in
                         let isSpecialtyChild = (store.destination == .chatAI || store.destination == .devMaintenance)
-                        let active = !store.showingHistory && !store.showingGrowth && store.tool != .dev && (
+                        let active = !store.showingSettings && !store.showingHistory && !store.showingGrowth && store.tool != .dev && (
                             store.destination == dest || (dest == .deepCheck && isSpecialtyChild)
                         )
                         let badge: String? = {
@@ -461,15 +472,15 @@ struct MainView: View {
                         }
                     }
 
-                    sidebarSectionTitle("独立工具").padding(.top, 10)
+                    sidebarSectionTitle("实用工具").padding(.top, 12)
                     ForEach(toolDestinations) { dest in
-                        let active = !store.showingHistory && !store.showingGrowth && store.tool != .dev && store.destination == dest
+                        let active = !store.showingSettings && !store.showingHistory && !store.showingGrowth && store.tool != .dev && store.destination == dest
                         sidebarActionRow(dest.rawValue, icon: dest.symbol, tint: dest.tint, badge: nil, active: active) {
                             store.navigate(to: dest)
                         }
                     }
 
-                    sidebarSectionTitle("磁盘与文件夹").padding(.top, 8)
+                    sidebarSectionTitle("磁盘与文件夹").padding(.top, 12)
                     sidebarDiskRow(title: "Mac 内置盘", icon: "laptopcomputer", url: home)
                     ForEach(otherVolumes, id: \.self) { volume in
                         sidebarDiskRow(title: volume.lastPathComponent, icon: "externaldrive", url: volume)
@@ -522,37 +533,41 @@ struct MainView: View {
                 .buttonStyle(.plain)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Button { store.openCleanupHistory() } label: {
-                        Label("清理记录", systemImage: "clock.arrow.circlepath")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.ink2)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
+            HStack(spacing: 8) {
+                Button { store.openCleanupHistory() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 12.5))
+                        Text("清理记录").font(.system(size: 13, weight: store.showingHistory ? .semibold : .medium))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.isCleaning)
-
-                    Spacer(minLength: 4)
-
-                    Button { store.aboutTab = .intro; store.showAbout = true } label: {
-                        Label("关于", systemImage: "info.circle")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.ink2)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-                    .help("关于与反馈（v\(AppInfo.version)\(AppInfo.isDev ? " 开发版" : "")）")
-                }
-
-                appearancePicker
+                    .foregroundStyle(store.showingHistory ? Theme.ink : Theme.ink2)
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(store.showingHistory ? Theme.selection : Theme.fill(0.05))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isCleaning)
+
+                Button { store.openSettings(.general) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "gearshape").font(.system(size: 12.5))
+                        Text("设置").font(.system(size: 13, weight: store.showingSettings ? .semibold : .medium))
+                    }
+                    .foregroundStyle(store.showingSettings ? Theme.ink : Theme.ink2)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(store.showingSettings ? Theme.selection : Theme.fill(0.05))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isCleaning)
+                .help("设置与关于（v\(AppInfo.version)\(AppInfo.isDev ? " 开发版" : "") · ⌘,）")
             }
             .padding(.top, 6)
         }
@@ -563,10 +578,10 @@ struct MainView: View {
 
     private func sidebarSectionTitle(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Theme.ink3)
             .padding(.horizontal, 8)
-            .padding(.bottom, 2)
+            .padding(.bottom, 3)
     }
 
     private func sidebarDiskRow(title: String, icon: String, url: URL) -> some View {
@@ -582,12 +597,12 @@ struct MainView: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Image(systemName: icon).font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
-                    Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Image(systemName: icon).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                    Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
                     Spacer(minLength: 4)
                     if cap != nil {
                         Text("可用 \(ByteFormat.string(free))")
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(low ? Theme.amber : Theme.ink3)
                             .monospacedDigit()
                             .lineLimit(1)
@@ -616,13 +631,13 @@ struct MainView: View {
 
     private func sidebarActionRow(_ title: String, icon: String, tint: Color, badge: String? = nil, active: Bool, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeOut(duration: 0.15)) { action() } } label: {
-            HStack(spacing: 9) {
-                IconTile(symbol: icon, tint: tint, size: 22)
-                Text(title).font(.system(size: 13, weight: active ? .semibold : .medium)).lineLimit(1)
+            HStack(spacing: 10) {
+                IconTile(symbol: icon, tint: tint, size: 25)
+                Text(title).font(.system(size: 14, weight: active ? .semibold : .medium)).lineLimit(1)
                 Spacer(minLength: 4)
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.blue)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -632,8 +647,8 @@ struct MainView: View {
             }
             .foregroundStyle(active ? Theme.ink : Theme.ink2)
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(active ? Theme.selection : .clear))
+            .padding(.vertical, 7.5)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Theme.selection : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

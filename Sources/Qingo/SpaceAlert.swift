@@ -57,7 +57,8 @@ enum SpaceAlert {
 
         let content = UNMutableNotificationContent()
         content.title = "剩余空间较少"
-        content.body = body(free: free, history: history, now: Date())
+        let swapUsed = RuntimeSpaceDiagnostics.readSwapUsage().used
+        content.body = body(free: free, history: history, now: Date(), swapBytes: swapUsed)
         content.sound = .default
         let posted = DispatchSemaphore(value: 0)
         // A fixed id replaces the previous warning instead of piling them up in Notification Center.
@@ -78,15 +79,26 @@ enum SpaceAlert {
     }
 
     /// "可用 8.2 GB，3 天内减少 23.1 GB。…" when the history shows a drop worth naming.
-    static func body(free: Int64, history: [SpaceHistory.Sample], now: Date) -> String {
+    static func body(free: Int64, history: [SpaceHistory.Sample], now: Date, swapBytes: Int64 = 0) -> String {
         let freeText = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+        let swapHint: String
+        if swapBytes >= RuntimeSpaceDiagnostics.swapFourGB {
+            let swapText = ByteCountFormatter.string(fromByteCount: swapBytes, countStyle: .file)
+            swapHint = "其中虚拟内存占用 \(swapText)，重启 Mac 可立即释放。"
+        } else {
+            swapHint = ""
+        }
         // The oldest sample of the last three days, if it is at least half a day old.
         if let start = history.first(where: { now.timeIntervalSince($0.date) <= 3 * 86_400 }),
            now.timeIntervalSince(start.date) >= 12 * 3600, start.free - free >= 2 * gigabyte {
             let drop = ByteCountFormatter.string(fromByteCount: start.free - free, countStyle: .file)
-            return "可用 \(freeText)，\(SpaceGrowth.spanText(since: start.date, now: now))减少 \(drop)。点按以扫描并查看原因。"
+            return swapHint.isEmpty
+                ? "可用 \(freeText)，\(SpaceGrowth.spanText(since: start.date, now: now))减少 \(drop)。点按以扫描并查看原因。"
+                : "可用 \(freeText)，\(SpaceGrowth.spanText(since: start.date, now: now))减少 \(drop)。\(swapHint)"
         }
-        return "可用 \(freeText)。点按以开始快速扫描。"
+        return swapHint.isEmpty
+            ? "可用 \(freeText)。点按以开始快速扫描。"
+            : "可用 \(freeText)。\(swapHint)"
     }
 
     // MARK: 普通用户级 LaunchAgent

@@ -12,6 +12,19 @@ struct QingoApp: App {
             SpaceAlert.runCheck()
             exit(0)
         }
+        if CommandLine.arguments.contains(AutoCleanCLI.argument) {
+            let dryRun = CommandLine.arguments.contains("--dry-run")
+            let jsonOutput = CommandLine.arguments.contains("--json")
+            let mode: AutoCleanCLI.Mode = {
+                if let idx = CommandLine.arguments.firstIndex(of: "--mode"),
+                   idx + 1 < CommandLine.arguments.count,
+                   let parsed = AutoCleanCLI.Mode(rawValue: CommandLine.arguments[idx + 1].lowercased()) {
+                    return parsed
+                }
+                return .deep
+            }()
+            exit(AutoCleanCLI.run(mode: mode, dryRun: dryRun, jsonOutput: jsonOutput, recordLog: !dryRun))
+        }
         LegacyMigration.run()
     }
 
@@ -24,17 +37,24 @@ struct QingoApp: App {
         Window("小清 Mac 清理工具", id: "main") {
             MainView(store: store)
                 .frame(minWidth: 960, minHeight: 640)
+                .onOpenURL { url in
+                    store.handleIncomingURL(url)
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 780)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("关于小清") { store.showAbout = true }
+                Button("关于小清") { store.openSettings(.about) }
                 Divider()
                 Toggle("剩余空间较少时提醒", isOn: $store.spaceAlertEnabled)
                 Divider()
                 Button("检查更新…") { store.updates.checkFromMenu() }
                 Toggle("自动检查更新", isOn: Binding(get: { store.updates.automatic }, set: { store.updates.automatic = $0 }))
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { store.openSettings(.general) }
+                    .keyboardShortcut(",", modifiers: .command)
             }
             CommandMenu("外观") {
                 Picker("外观", selection: $store.appearance) {

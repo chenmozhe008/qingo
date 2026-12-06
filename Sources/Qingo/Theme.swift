@@ -562,17 +562,19 @@ struct PageHeader<Actions: View>: View {
 
 /// The one main action on a page, as a capsule (Apple's primary-button shape on macOS 26).
 struct HeroButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
             .lineLimit(1)
             .fixedSize()
-            .foregroundStyle(.white)
+            .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.72))
             .padding(.horizontal, 28)
             .padding(.vertical, 13)
-            .background(Capsule().fill(Theme.blueFill))
-            .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .shadow(color: Theme.blue.opacity(0.35), radius: 14, y: 7)
+            .background(Capsule().fill(isEnabled ? Theme.blueFill : Theme.slate.opacity(0.45)))
+            .overlay(Capsule().strokeBorder(LinearGradient(colors: [Color.white.opacity(isEnabled ? 0.35 : 0.12), .clear], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: isEnabled ? Theme.blue.opacity(0.35) : .clear, radius: 14, y: 7)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .contentShape(Capsule())
     }

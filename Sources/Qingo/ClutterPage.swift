@@ -342,7 +342,7 @@ struct ClutterPage: View {
                                 .help("快速预览（Quick Look）")
 
                                 Button("在访达中显示", systemImage: "folder") {
-                                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                    store.revealInFinder(item.url)
                                 }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.plain)
@@ -368,7 +368,7 @@ struct ClutterPage: View {
                         }
                         .contextMenu {
                             Button("快速预览") { QuickLookPreviewController.shared.preview(item.url) }
-                            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+                            Button("在访达中显示") { store.revealInFinder(item.url) }
                         }
                     }
                 }
@@ -427,7 +427,7 @@ struct ClutterPage: View {
                                         }
                                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Theme.ink2)
                                         Button("在访达中显示", systemImage: "folder") {
-                                            NSWorkspace.shared.activateFileViewerSelecting([file.url])
+                                            store.revealInFinder(file.url)
                                         }
                                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Theme.ink2)
                                         Button("移到废纸篓…") { tools.requestMove(file, in: group) }

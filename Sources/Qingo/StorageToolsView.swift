@@ -91,8 +91,21 @@ final class StorageToolsStore: ObservableObject {
     @Published private(set) var cliProbes: [CLICleanerAdapters.ProbeResult] = []
     @Published private(set) var isProbingCLI = false
     @Published var selectedCLIAdapters: Set<CLICleanerAdapters.AdapterID> = []
+    struct CLITaskStep: Identifiable, Equatable {
+        enum Status: Equatable {
+            case waiting
+            case running
+            case done(succeeded: Bool, message: String)
+            case cancelled
+        }
+        let id: CLICleanerAdapters.AdapterID
+        var status: Status
+    }
+
     @Published private(set) var message: String?
     @Published private(set) var activity: String?
+    @Published private(set) var activeCLISteps: [CLITaskStep] = []
+    private var cliBatchTask: Task<Void, Never>?
 
     func clearMessage() {
         message = nil
@@ -364,22 +377,40 @@ final class StorageToolsStore: ObservableObject {
             guard activity == nil, !batch.isEmpty else { return }
             let adapters = CLICleanerAdapters(home: scanner.policy.home)
             message = nil
-            activity = "正在准备清理所选的 \(batch.count) 项工具…"
-            Task { [weak self] in
+            activeCLISteps = batch.map { CLITaskStep(id: $0, status: .running) }
+            activity = "正在并发清理 \(batch.count) 项开发工具缓存（已完成 0/\(batch.count)）…"
+            cliBatchTask = Task { [weak self] in
                 guard let self else { return }
                 var results: [CLICleanerAdapters.ExecutionResult] = []
-                for (index, id) in batch.enumerated() {
-                    self.activity = "正在清理 \(id.title)（\(index + 1)/\(batch.count)）…"
-                    let outcome = await Task.detached(priority: .utility) {
-                        adapters.execute(id)
-                    }.value
-                    results.append(outcome)
+                await withTaskGroup(of: CLICleanerAdapters.ExecutionResult.self) { group in
+                    for id in batch {
+                        group.addTask(priority: .utility) {
+                            adapters.execute(id)
+                        }
+                    }
+                    var completed = 0
+                    for await outcome in group {
+                        if Task.isCancelled { break }
+                        results.append(outcome)
+                        completed += 1
+                        if let idx = self.activeCLISteps.firstIndex(where: { $0.id == outcome.id }) {
+                            self.activeCLISteps[idx].status = .done(succeeded: outcome.succeeded, message: outcome.message)
+                        }
+                        self.activity = "正在并发清理开发工具缓存（已完成 \(completed)/\(batch.count)）…"
+                    }
+                }
+                if Task.isCancelled {
+                    self.cliBatchTask = nil
+                    self.activity = nil
+                    self.message = "已取消剩余工具缓存清理。"
+                    return
                 }
                 self.activity = "正在刷新工具缓存大小…"
                 let refreshed = await Task.detached(priority: .utility) {
                     adapters.probeAll().filter(\.available)
                 }.value
                 self.cliProbes = refreshed
+                self.cliBatchTask = nil
                 self.activity = nil
                 let ok = results.filter(\.succeeded).count
                 let failed = results.count - ok
@@ -391,6 +422,18 @@ final class StorageToolsStore: ObservableObject {
                 }
             }
         }
+    }
+
+    func cancelCLIActivity() {
+        cliBatchTask?.cancel()
+        cliBatchTask = nil
+        for idx in activeCLISteps.indices {
+            if case .running = activeCLISteps[idx].status {
+                activeCLISteps[idx].status = .cancelled
+            }
+        }
+        activity = nil
+        message = "已取消当前工具缓存清理任务。"
     }
 
     func cancelDuplicateScan() { cancelScan?() }

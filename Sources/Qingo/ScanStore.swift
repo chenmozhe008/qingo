@@ -114,6 +114,8 @@ final class ScanStore: ObservableObject {
     @Published var showTrashConfirmation = false
     @Published var showCleanupHistory = false
     @Published var showingHistory = false
+    @Published var showingSettings = false
+    @Published var settingsTab: SettingsTab = .general
     @Published private(set) var cleanupHistory: [CleanupLog.Entry] = []
     @Published private(set) var historyReadings: [String: VolumeSpaceReading] = [:]
     @Published private(set) var readingHistoryVolumes = false
@@ -126,9 +128,24 @@ final class ScanStore: ObservableObject {
         showingOverview = false
         showingScanDetail = false
         showingGrowth = false
+        showingSettings = false
         showingHistory = true
         selectedID = nil
         refreshHistoryVolumes()
+    }
+
+    func openSettings(_ tab: SettingsTab = .general) {
+        guard !isScanning, !isCleaning else { return }
+        tool = nil
+        showingSpaceMap = false
+        showingOverview = false
+        showingScanDetail = false
+        showingGrowth = false
+        showingHistory = false
+        showAbout = false
+        settingsTab = tab
+        showingSettings = true
+        selectedID = nil
     }
 
     func refreshHistoryVolumes() {
@@ -160,6 +177,14 @@ final class ScanStore: ObservableObject {
             SpaceAlert.sync(userInitiated: spaceAlertEnabled)
         }
     }
+    @Published var mcpAutoCleanEnabled: Bool = {
+        if let val = UserDefaults.standard.object(forKey: "mcpAutoCleanEnabled") as? Bool { return val }
+        return true
+    }() {
+        didSet {
+            UserDefaults.standard.set(mcpAutoCleanEnabled, forKey: "mcpAutoCleanEnabled")
+        }
+    }
     struct RecentCleanedEntry: Identifiable, Equatable {
         let id = UUID()
         let name: String
@@ -174,6 +199,12 @@ final class ScanStore: ObservableObject {
     @Published var cleaningCurrentBytes: Int64 = 0
     @Published var cleanedBytes: Int64 = 0
     @Published var recentCleanedItems: [RecentCleanedEntry] = []
+    @Published var runtimeSpace: RuntimeSpaceDiagnostics.Snapshot?
+    @Published var isScanningGhosts = false
+    @Published var aiHiddenReport: AIHiddenSpaceScanner.Report?
+    @Published var isScanningAIHidden = false
+    @Published var isCleaningAIHidden = false
+    private var recentlyRevealedURLs: Set<URL> = []
 
     func recordCleanedItem(name: String, bytes: Int64, movedToTrash: Bool) {
         let add = cleanedBytes.addingReportingOverflow(max(bytes, 0))
@@ -271,6 +302,7 @@ final class ScanStore: ObservableObject {
         tool = page
         showingSpaceMap = false
         showingHistory = false
+        showingSettings = false
         showingSmartCleanDetail = false
         selectedID = nil
         if page == .uninstall {
@@ -289,6 +321,7 @@ final class ScanStore: ObservableObject {
         returnDestination = (returnTo != nil && returnTo != dest) ? returnTo : nil
         destination = dest
         showingHistory = false
+        showingSettings = false
         showingGrowth = false
         showingScanDetail = false
         showingSmartCleanDetail = false
@@ -702,7 +735,7 @@ final class ScanStore: ObservableObject {
     }
 
     var selectedCacheItems: [ScanItem] {
-        selectedItems(in: .caches)
+        eligibleItems.filter { isPicked($0.id) }
     }
 
     var selectedCacheBytes: Int64 {
@@ -710,7 +743,7 @@ final class ScanStore: ObservableObject {
     }
 
     var safeOrphanGroups: [OrphanGroup] {
-        (uninstaller.orphans ?? []).filter { !SensitiveApps.matches($0.id) }
+        (uninstaller.orphans ?? []).filter { !SensitiveApps.matches($0.id) && $0.bytes > 0 }
     }
 
     var safeOrphanBytes: Int64 {
@@ -1224,6 +1257,182 @@ final class ScanStore: ObservableObject {
         scanKnownCaches()
     }
 
+    /// Records a path revealed in Finder so returning to Qingo can quickly verify deletions or size reductions.
+    func revealInFinder(_ url: URL) {
+        recentlyRevealedURLs.insert(url)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// Millisecond-fast check when Qingo returns to foreground: drops items manually deleted in Finder
+    /// and re-measures directories the user just opened in Finder, without triggering a full rescan.
+    func reconcileExternallyRemovedItems() {
+        guard !isScanning, !isCleaning else { return }
+        let currentItems = result?.items ?? []
+        let cachedLarge = cachedFullLargeItems
+        let revealed = recentlyRevealedURLs
+        guard !currentItems.isEmpty || !cachedLarge.isEmpty || !revealed.isEmpty else { return }
+
+        Task.detached(priority: .utility) { [weak self] in
+            let fm = FileManager.default
+            var goneIDs = Set<URL>()
+            var updatedBytes: [URL: Int64] = [:]
+
+            for item in currentItems {
+                if !fm.fileExists(atPath: item.url.path) {
+                    goneIDs.insert(item.id)
+                } else if revealed.contains(item.url) {
+                    let fresh = FastSizeCalculator.allocatedBytes(of: item.url)
+                    if fresh == 0 {
+                        goneIDs.insert(item.id)
+                    } else if fresh != item.bytes {
+                        updatedBytes[item.id] = fresh
+                    }
+                }
+            }
+            for item in cachedLarge where !fm.fileExists(atPath: item.url.path) {
+                goneIDs.insert(item.id)
+            }
+
+            let aiFindings = await MainActor.run { self?.aiHiddenReport?.findings ?? [] }
+            let aiChanged = aiFindings.contains { !fm.fileExists(atPath: $0.url.path) }
+
+            await MainActor.run {
+                guard let self else { return }
+                self.recentlyRevealedURLs.removeAll()
+                if !goneIDs.isEmpty {
+                    self.selectedCleanupIDs.subtract(goneIDs)
+                    self.cachedFullLargeItems.removeAll { goneIDs.contains($0.id) }
+                    self.updateResult(removing: goneIDs, adding: [])
+                }
+                if !updatedBytes.isEmpty, let res = self.result {
+                    let patched = res.items.map { item -> ScanItem in
+                        guard let fresh = updatedBytes[item.id] else { return item }
+                        return ScanItem(id: item.id, url: item.url, kind: item.kind, risk: item.risk,
+                                        bytes: fresh, note: item.note, canTrash: item.canTrash,
+                                        identity: item.identity, modified: item.modified, allocatedBytes: fresh)
+                    }
+                    let total = patched.reduce(Int64(0)) { $0 + $1.bytes }
+                    let newRes = ScanResult(
+                        root: res.root, isQuickScan: res.isQuickScan, items: patched,
+                        totalBytes: total, volumeTotalBytes: res.volumeTotalBytes,
+                        volumeFreeBytes: res.volumeFreeBytes, skippedCount: res.skippedCount,
+                        scannedCount: res.scannedCount, scannedAt: res.scannedAt,
+                        chatApps: res.chatApps, availableBytes: res.availableBytes
+                    )
+                    self.result = newRes
+                    self.saveResult(newRes)
+                }
+                if !goneIDs.isEmpty || !updatedBytes.isEmpty {
+                    self.refreshDisplayVolumes()
+                    self.reconciler.refreshUserBlackHoles()
+                }
+                if aiChanged {
+                    self.refreshAIHiddenSpace()
+                }
+            }
+        }
+    }
+
+    /// Refreshes zero-root macOS runtime space diagnostics (Swap, uptime, 3-tier availability, top memory apps).
+    func refreshRuntimeSpace(includeGhosts: Bool = false) {
+        let volURL = policy.home
+        let fast = RuntimeSpaceDiagnostics.captureFast(volumeURL: volURL)
+        let prevGhosts = runtimeSpace?.ghostHolders ?? []
+        var merged = fast
+        merged.ghostHolders = prevGhosts
+        runtimeSpace = merged
+
+        guard includeGhosts, !isScanningGhosts else { return }
+        isScanningGhosts = true
+        Task.detached(priority: .utility) { [weak self] in
+            let ghosts = RuntimeSpaceDiagnostics.scanGhostHolders()
+            await MainActor.run {
+                guard let self else { return }
+                self.isScanningGhosts = false
+                if var snap = self.runtimeSpace {
+                    snap.ghostHolders = ghosts
+                    self.runtimeSpace = snap
+                }
+            }
+        }
+    }
+
+    /// Scans hidden AI dot-directories (`~/.claude`, `~/.codex`, `~/.gemini`, Hugging Face, LM Studio).
+    func refreshAIHiddenSpace() {
+        guard !isScanningAIHidden else { return }
+        isScanningAIHidden = true
+        let home = policy.home
+        Task.detached(priority: .utility) { [weak self] in
+            let report = AIHiddenSpaceScanner(home: home).scan()
+            await MainActor.run {
+                guard let self else { return }
+                self.isScanningAIHidden = false
+                self.aiHiddenReport = report
+            }
+        }
+    }
+
+    /// Moves selected AI hidden findings (orphan logs, stale sessions, individual local models) to Finder Trash.
+    func trashAIHiddenFindings(_ findings: [AIHiddenSpaceScanner.Finding]) {
+        guard !findings.isEmpty, !isCleaningAIHidden else { return }
+        isCleaningAIHidden = true
+        let home = policy.home
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let scanner = AIHiddenSpaceScanner(home: home)
+            let outcome = scanner.trashFindings(findings)
+            let refreshed = scanner.scan()
+            await MainActor.run {
+                guard let self else { return }
+                self.isCleaningAIHidden = false
+                self.aiHiddenReport = refreshed
+                self.refreshDisplayVolumes()
+                self.reconciler.refreshUserBlackHoles()
+                if outcome.movedCount > 0 {
+                    self.message = "已将 \(outcome.movedCount) 项 AI 历史数据（约 \(ByteFormat.string(outcome.movedBytes))）移到废纸篓，需要时可恢复。"
+                } else {
+                    self.message = "未能移动所选 AI 历史数据，请检查权限或文件状态。"
+                }
+            }
+        }
+    }
+
+    /// Handles incoming `qingo://open?page=quick|deep|ai|clutter|space|apps` URLs from MCP / Agent integrations.
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "qingo" else { return }
+        NSApp?.activate(ignoringOtherApps: true)
+        guard !isScanning, !isCleaning else { return }
+        showAbout = false
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let page = components?.queryItems?.first(where: { $0.name == "page" })?.value?.lowercased() ?? "quick"
+        switch page {
+        case "deep":
+            navigate(to: .deepCheck)
+        case "ai":
+            devMaintenanceTab = .ai
+            navigate(to: .devMaintenance, returnTo: .deepCheck)
+            refreshAIHiddenSpace()
+        case "clutter":
+            navigate(to: .clutter)
+        case "space":
+            navigate(to: .spaceLens)
+        case "apps":
+            navigate(to: .apps)
+        case "settings":
+            openSettings(.general)
+        default:
+            navigate(to: .overview)
+        }
+    }
+
+    /// Runs selected safe CLI tool cleaners directly from the Deep Check page.
+    func runQuickSafeCLIClean() {
+        let safeIDs: [CLICleanerAdapters.AdapterID] = storageTools.cliProbes
+            .filter { [.homebrew, .pnpm, .uv, .quickLook].contains($0.id) }
+            .map(\.id)
+        guard !safeIDs.isEmpty else { return }
+        storageTools.confirmation = .cliBatch(safeIDs)
+    }
+
     // MARK: Permissions
 
     /// ~/Library/Safari is readable only with Full Disk Access, so it is a reliable probe.
@@ -1272,16 +1481,16 @@ final class ScanStore: ObservableObject {
         if unified {
             return [
                 ScanModuleProgress(id: "cache", title: "系统、应用与浏览器缓存", symbol: "sparkles", status: .running("准备开始…")),
-                ScanModuleProgress(id: "chatCreative", title: "社交聊天与影视创作软件", symbol: "bubble.left.and.bubble.right.fill", status: .waiting),
-                ScanModuleProgress(id: "devAI", title: "开发工程、AI 编程与包管理器", symbol: "hammer.fill", status: .waiting),
+                ScanModuleProgress(id: "chatCreative", title: "常用软件与社交办公", symbol: "square.stack.3d.up.fill", status: .waiting),
+                ScanModuleProgress(id: "devAI", title: "专业工具与项目缓存", symbol: "gearshape.2.fill", status: .waiting),
                 ScanModuleProgress(id: "clutter", title: "全盘大文件、安装包与重复项", symbol: "doc.on.doc.fill", status: .waiting),
-                ScanModuleProgress(id: "orphans", title: "卸载软件残留与开机自启", symbol: "archivebox.fill", status: .waiting),
+                ScanModuleProgress(id: "orphans", title: "已卸载软件残留", symbol: "archivebox.fill", status: .waiting),
                 ScanModuleProgress(id: "system", title: "废纸篓、本地快照与系统日志", symbol: "internaldrive.fill", status: .waiting)
             ]
         }
         return [
             ScanModuleProgress(id: "cache", title: quick ? "系统、应用与浏览器缓存" : "目标目录与可清缓存", symbol: "sparkles", status: .running("正在扫描…")),
-            ScanModuleProgress(id: "chatCreative", title: "AI 编程与创作渲染缓存", symbol: "wand.and.stars", status: .waiting),
+            ScanModuleProgress(id: "chatCreative", title: "常用软件与影音缓存", symbol: "square.stack.3d.up.fill", status: .waiting),
             ScanModuleProgress(id: "system", title: "诊断日志与废纸篓检查", symbol: "doc.text.fill", status: .waiting)
         ]
     }

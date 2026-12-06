@@ -245,8 +245,10 @@ final class DevStore: ObservableObject {
             && selected == Set(allArtifacts.map(\.id))
     }
 
-    /// Refresh in the background only when no pending choice or cleanup can be disturbed.
+    /// Refresh in the background only when no pending choice or cleanup can be disturbed,
+    /// and skip re-scanning when Deep Check already produced a fresh result within 2 minutes.
     func discoverIfNeeded() -> UUID? {
+        if let recent = result, Date().timeIntervalSince(recent.scannedAt) < 120 { return nil }
         guard canDiscoverAutomatically,
               FileManager.default.fileExists(atPath: root.path) else { return nil }
         scan()

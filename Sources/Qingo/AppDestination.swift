@@ -9,8 +9,8 @@ enum AppDestination: String, CaseIterable, Identifiable, Sendable {
     case spaceLens = "空间透视"
     case clutter = "大文件与重复项"
     case chatAI = "社交与影视创作"
-    case devMaintenance = "开发与 AI 工具"
-    case apps = "应用卸载"
+    case devMaintenance = "应用空间清理"
+    case apps = "应用管理"
 
     var id: Self { self }
 
@@ -50,11 +50,11 @@ enum ChatAITab: String, CaseIterable, Identifiable, Sendable {
     var id: Self { self }
 }
 
-/// Sub-tabs inside 「开发与 AI 工具」.
+/// Sub-tabs inside 「应用空间清理」.
 enum DevMaintenanceTab: String, CaseIterable, Identifiable, Sendable {
-    case ai = "AI 编程与大模型"
-    case projects = "代码工程构建"
-    case cli = "包管理与模拟器"
+    case ai = "按软件清理"
+    case projects = "项目构建缓存"
+    case cli = "系统与专业工具"
 
     var id: Self { self }
 }

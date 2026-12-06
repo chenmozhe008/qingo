@@ -261,7 +261,7 @@ struct SmartScanningView: View {
         let info = ItemPresentation.info(for: item)
         let tag: (String, Color) = switch item.kind {
         case .cache: ("应用缓存", Theme.blue)
-        case .review: ("创作 / AI", Theme.indigo)
+        case .review: ("应用数据", Theme.indigo)
         case .largeFile, .project, .folder: ("大文件", Theme.amber)
         }
         return HStack(spacing: 12) {
@@ -712,6 +712,8 @@ struct SmartCleanHomeView: View {
     @ObservedObject private var storageTools: StorageToolsStore
     @ObservedObject private var dev: DevStore
     let result: ScanResult
+    @State private var expandActiveTaskDrawer = false
+    @State private var confirmMacRestart = false
 
     init(store: ScanStore, result: ScanResult) {
         self.store = store
@@ -781,12 +783,6 @@ struct SmartCleanHomeView: View {
                         .buttonStyle(ToolbarButtonStyle(tinted: true))
                         .disabled(store.isCleaning)
 
-                        if store.spaceGrowth != nil {
-                            Button { store.showGrowth() } label: {
-                                Label("空间变化", systemImage: "chart.line.uptrend.xyaxis")
-                            }
-                            .buttonStyle(ToolbarButtonStyle(tinted: false))
-                        }
                         UpdateButton(checker: store.updates, busy: store.isCleaning)
                     }
 
@@ -811,12 +807,16 @@ struct SmartCleanHomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .appleGroupedCard(radius: 18)
 
-                    // Zone 1: One-Click Safe Junk Cleanup (Compact 2-Column Grid)
-                    if !safe.isEmpty || !store.safeOrphanGroups.isEmpty {
+                    // Runtime Space Diagnostics: Swap Restart Reminder + Unlinked Ghost File Holders
+                    runtimeSpaceBanners
+
+                    // Zone 1: One-Click Safe Junk Cleanup belongs strictly to 「快速清理」;
+                    // 「深度体检」 goes straight from Hero overview into the 4 deep specialty cards.
+                    if result.isQuickScan && (!safe.isEmpty || !store.safeOrphanGroups.isEmpty) {
                         zoneOneSafeCleanup(safe: safe, compact: compact)
                     }
 
-                    // Zone 2: Quick Scan shows explicit Deep Scan upgrade card; Deep Scan shows horizontal lightweight specialty cards
+                    // Zone 2: Quick Scan shows quiet Deep Check guide; Deep Scan shows horizontal lightweight specialty cards
                     if result.isQuickScan {
                         quickToDeepUpgradeCard
                     } else {
@@ -839,8 +839,24 @@ struct SmartCleanHomeView: View {
             }
             if store.storageTools.snapshots == nil { store.storageTools.refreshSnapshots() }
             if store.storageTools.cliProbes.isEmpty { store.storageTools.refreshCLIAdapters() }
+            store.refreshRuntimeSpace(includeGhosts: !result.isQuickScan)
+            if !result.isQuickScan && store.aiHiddenReport == nil {
+                store.refreshAIHiddenSpace()
+            }
         }
         // Attach each alert to its own background host so SwiftUI macOS never drops sibling alerts.
+        .background {
+            Color.clear
+                .alert("重启 Mac 以释放虚拟内存空间", isPresented: $confirmMacRestart) {
+                    Button("取消", role: .cancel) {}
+                    Button("立即重启 Mac", role: .destructive) {
+                        _ = RuntimeSpaceDiagnostics.requestGracefulMacRestart()
+                    }
+                } message: {
+                    let swapText = ByteFormat.string(store.runtimeSpace?.swapUsedBytes ?? 0)
+                    Text("重启后 macOS 会立即释放约 \(swapText) 的虚拟内存交换空间。系统会先提醒各软件保存未保存的文档与工程，请确认当前工作已就绪。")
+                }
+        }
         .background {
             Color.clear
                 .alert(reconciler.pendingFinding?.actionLabel ?? "", isPresented: Binding(
@@ -901,14 +917,78 @@ struct SmartCleanHomeView: View {
     private func heroRight(compact: Bool, safe: [ScanItem]) -> some View {
         let selected = store.smartCleanTotalSelectedBytes
         let orphanGroups = store.safeOrphanGroups
-        let hasAnythingSafe = !safe.isEmpty || !orphanGroups.isEmpty
+        let hasAnythingSafe = selected > 0 || !safe.isEmpty || !orphanGroups.isEmpty
         let liveFree = store.volumeCapacity(for: result.root)?.free ?? result.volumeFreeBytes ?? 0
         let lowSpace = liveFree > 0 && liveFree < MainView.lowSpaceBytes
         let cliBytes = storageTools.cliProbes.compactMap(\.estimatedBytes).reduce(Int64(0), +)
-        let discretionaryBytes = (store.largeFileSummary?.bytes ?? 0) + cliBytes + (reconciler.report?.totalBytes ?? 0)
+        let chatAI = unifiedChatAndAIBytes
+        let aiHiddenBytes = chatAI.aiHidden
+        let largeBytes = store.largeFileSummary?.bytes ?? 0
+        let discretionaryBytes = largeBytes + cliBytes + (reconciler.report?.totalBytes ?? 0) + chatAI.chat + max(chatAI.readOnlyAI, aiHiddenBytes)
 
         return VStack(alignment: .leading, spacing: 0) {
-            if !hasAnythingSafe {
+            if !result.isQuickScan && selected == 0 {
+                // Deep Check with clean caches: show total discovered space across the Mac + real actionable primary CTA
+                HStack(spacing: 6) {
+                    Image(systemName: discretionaryBytes > 0 ? "scope" : "checkmark.seal.fill")
+                        .font(.system(size: 12))
+                    Text(discretionaryBytes > 0 ? "全盘已发现可整理空间" : "常规缓存与专项均已清爽")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(discretionaryBytes > 0 ? Theme.indigo : Theme.green)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill((discretionaryBytes > 0 ? Theme.indigo : Theme.green).opacity(0.12)))
+
+                if discretionaryBytes > 0 {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        BigBytes(bytes: discretionaryBytes, size: compact ? 38 : 46)
+                        Text("常规缓存已清净")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.green)
+                    }
+                    .padding(.top, 8)
+                } else {
+                    Text("当前没有可自动清理的缓存")
+                        .font(.system(size: compact ? 20 : 23, weight: .bold))
+                        .padding(.top, 10)
+                }
+
+                if let bar = deepBreakdownSegments(safeBytes: 0) {
+                    deepBreakdownBar(segments: bar)
+                        .padding(.top, 10)
+                } else {
+                    Text("个人大文件、聊天记录与软件历史数据不会自动删除，可在下方按分类逐项处理。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.top, 6)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !store.deferredBrowsers.isEmpty {
+                    browserNoticeRow.padding(.top, 10)
+                }
+
+                if let snap = store.runtimeSpace,
+                   snap.purgeableBytes >= 500_000_000 || snap.swapUsedBytes >= 1_000_000_000 {
+                    HStack(spacing: 12) {
+                        Text("真实可用 \(ByteFormat.string(snap.realAvailableBytes))")
+                        if snap.purgeableBytes >= 500_000_000 {
+                            Text("· 系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
+                        }
+                        if snap.swapUsedBytes >= 1_000_000_000 {
+                            Text("· 运行态 Swap \(ByteFormat.string(snap.swapUsedBytes))")
+                                .foregroundStyle(snap.swapUsedBytes >= 4_000_000_000 ? Theme.amber : Theme.ink3)
+                        }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink3)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .padding(.top, 10)
+                }
+            } else if !hasAnythingSafe {
                 HStack(spacing: 6) {
                     Image(systemName: lowSpace ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
                         .font(.system(size: 12))
@@ -1016,9 +1096,120 @@ struct SmartCleanHomeView: View {
                     .buttonStyle(ToolbarButtonStyle(large: true, tinted: true))
                 }
                 .padding(.top, 16)
+
+                if let snap = store.runtimeSpace,
+                   snap.purgeableBytes >= 500_000_000 || snap.swapUsedBytes >= 1_000_000_000 {
+                    HStack(spacing: 12) {
+                        Text("真实可用 \(ByteFormat.string(snap.realAvailableBytes))")
+                        if snap.purgeableBytes >= 500_000_000 {
+                            Text("· 系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
+                        }
+                        if snap.swapUsedBytes >= 1_000_000_000 {
+                            Text("· 运行态 Swap \(ByteFormat.string(snap.swapUsedBytes))")
+                                .foregroundStyle(snap.swapUsedBytes >= 4_000_000_000 ? Theme.amber : Theme.ink3)
+                        }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink3)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .padding(.top, 10)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var runtimeSpaceBanners: some View {
+        let liveFree = store.volumeCapacity(for: result.root)?.free ?? result.volumeFreeBytes ?? 0
+        if let snap = store.runtimeSpace {
+            let showSwap = snap.shouldRecommendRestart(freeBytes: liveFree)
+            let ghosts = snap.ghostHolders
+            if showSwap || !ghosts.isEmpty {
+                VStack(spacing: 10) {
+                    if showSwap {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                IconTile(symbol: "arrow.counterclockwise.circle.fill", tint: Theme.amber, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("重启 Mac 可立即释放约 \(ByteFormat.string(snap.swapUsedBytes)) 虚拟内存（\(snap.uptimeDescription)）")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundStyle(Theme.ink)
+                                    Text("该空间由 macOS 内核锁定为交换文件（Swap），任何清理软件都无法直接删除，重启后会瞬间归还。")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.ink2)
+                                }
+                                Spacer(minLength: 8)
+                                Button {
+                                    confirmMacRestart = true
+                                } label: {
+                                    Label("重启释放", systemImage: "power")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.amber))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if !snap.topMemoryApps.isEmpty {
+                                HStack(spacing: 8) {
+                                    Text("当前内存占用较高（不用时 ⌘Q 退出可减少 Swap 膨胀）：")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.ink3)
+                                    ForEach(snap.topMemoryApps) { app in
+                                        Text("\(app.name) \(ByteFormat.string(app.rssBytes))")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(Theme.ink2)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Theme.fill(0.06)))
+                                            .monospacedDigit()
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Theme.amber.opacity(0.075))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(Theme.amber.opacity(0.24), lineWidth: 1)
+                                )
+                        )
+                    }
+
+                    ForEach(ghosts.prefix(2)) { holder in
+                        HStack(spacing: 12) {
+                            IconTile(symbol: "app.badge.checkmark", tint: Theme.indigo, size: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("「\(holder.processName)」正锁住 \(ByteFormat.string(holder.bytes)) 已删除临时空间")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("彻底退出并重开该应用即可立即释放（无需重启电脑）。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                            Spacer(minLength: 8)
+                            Button("优雅退出") {
+                                _ = RuntimeSpaceDiagnostics.terminateAppGracefully(bundleID: holder.bundleID, pid: holder.pid)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                    store.refreshRuntimeSpace(includeGhosts: true)
+                                    store.refreshDisplayVolumes()
+                                }
+                            }
+                            .buttonStyle(ToolbarButtonStyle(tinted: false))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .appleGroupedCard(radius: 13)
+                    }
+                }
+            }
+        }
     }
 
     private struct SpaceSegment: Identifiable {
@@ -1028,18 +1219,30 @@ struct SmartCleanHomeView: View {
         let color: Color
     }
 
+    private var unifiedChatAndAIBytes: (chat: Int64, readOnlyAI: Int64, aiHidden: Int64) {
+        let chatBytes = result.chatApps.compactMap(\.bytes).reduce(0, +)
+        let readOnlyAIBytes = store.shownItems.filter { item in
+            guard item.kind == .review, !store.isDecidable(item), !CreativeApp.isReviewCache(item.url) else { return false }
+            guard let app = CreativeApp.of(item) else { return false }
+            return [.aiCode, .aiChat, .aiCreate, .localModel].contains(app.group)
+        }.reduce(Int64(0)) { $0 + $1.bytes }
+        let aiHiddenBytes = store.aiHiddenReport?.totalBytes ?? 0
+        return (chatBytes, readOnlyAIBytes, aiHiddenBytes)
+    }
+
     private func deepBreakdownSegments(safeBytes: Int64) -> [SpaceSegment]? {
         let largeBytes = store.largeFileSummary?.bytes ?? 0
         let cliBytes = storageTools.cliProbes.compactMap(\.estimatedBytes).reduce(Int64(0), +)
         let recBytes = reconciler.report?.totalBytes ?? 0
-        let chatBytes = result.chatApps.compactMap(\.bytes).reduce(0, +)
-        let extra = largeBytes + cliBytes + recBytes + chatBytes
+        let chatAI = unifiedChatAndAIBytes
+        let chatAITotal = chatAI.chat + max(chatAI.readOnlyAI, chatAI.aiHidden)
+        let extra = largeBytes + cliBytes + recBytes + chatAITotal
         guard extra > 0 else { return nil }
         var list: [SpaceSegment] = []
         if safeBytes > 0 { list.append(SpaceSegment(id: "safe", label: "安全缓存", bytes: safeBytes, color: Theme.blue)) }
         if largeBytes > 0 { list.append(SpaceSegment(id: "large", label: "大文件/重复", bytes: largeBytes, color: Theme.violet)) }
         if cliBytes + recBytes > 0 { list.append(SpaceSegment(id: "dev", label: "开发/系统", bytes: cliBytes + recBytes, color: Theme.amber)) }
-        if chatBytes > 0 { list.append(SpaceSegment(id: "chat", label: "聊天/AI", bytes: chatBytes, color: Theme.green)) }
+        if chatAITotal > 0 { list.append(SpaceSegment(id: "chat", label: "应用空间", bytes: chatAITotal, color: Theme.green)) }
         return list.count >= 2 ? list : nil
     }
 
@@ -1253,6 +1456,9 @@ struct SmartCleanHomeView: View {
         let value: String
         let title: String
         let subtitle: String
+        let isBusy: Bool
+        let quickActionLabel: String?
+        let quickAction: (() -> Void)?
         let action: () -> Void
     }
 
@@ -1263,20 +1469,48 @@ struct SmartCleanHomeView: View {
         let cliProbes = store.storageTools.cliProbes
         let cliBytes = cliProbes.compactMap(\.estimatedBytes).reduce(Int64(0), +)
         let snapCount = store.storageTools.snapshots?.count ?? 0
-        let chatBytes = result.chatApps.compactMap(\.bytes).reduce(0, +)
-        let readOnlyAIBytes = store.shownItems.filter { item in
-            guard item.kind == .review, !store.isDecidable(item), !CreativeApp.isReviewCache(item.url) else { return false }
-            guard let app = CreativeApp.of(item) else { return false }
-            return [.aiCode, .aiChat, .aiCreate, .localModel].contains(app.group)
-        }.reduce(Int64(0)) { $0 + $1.bytes }
+        let chatAI = unifiedChatAndAIBytes
+        let chatBytes = chatAI.chat
+        let aiHiddenBytes = chatAI.aiHidden
+        let aiHiddenCount = store.aiHiddenReport?.findings.count ?? 0
 
         var cards: [SpecialtyCardItem] = []
 
-        // 1) Large files & duplicates
+        // 1) Large files & duplicates (pure navigation — never blocked by background CLI tasks)
         let largeSub = [
             largeCount > 0 ? "\(largeCount) 个大文件" : nil,
             dupGroups > 0 ? "\(dupGroups) 组重复" : nil
         ].compactMap { $0 }.joined(separator: " · ")
+        // 1) App Space Cleanup (Unified per-app view: WeChat/Feishu, video/design, dev/AI tools)
+        let appSpaceTotal = chatBytes + aiHiddenBytes + chatAI.readOnlyAI
+        if appSpaceTotal > 0 || !result.chatApps.isEmpty {
+            let sub: String = {
+                if aiHiddenCount > 0 && chatBytes > 0 {
+                    return "按软件归类 · 含 \(aiHiddenCount) 项可清缓存与社交空间"
+                } else if aiHiddenCount > 0 {
+                    return "按软件归类 · \(aiHiddenCount) 项缓存与渲染文件可清理"
+                } else {
+                    return "微信、剪映与常用软件 · 缓存与数据已分层"
+                }
+            }()
+            cards.append(SpecialtyCardItem(
+                id: "app-space",
+                symbol: "square.stack.3d.up.fill",
+                tint: Theme.blue,
+                value: appSpaceTotal > 0 ? ByteFormat.string(appSpaceTotal) : "按软件查看",
+                title: "应用空间清理",
+                subtitle: sub,
+                isBusy: store.isCleaningAIHidden,
+                quickActionLabel: nil,
+                quickAction: nil,
+                action: {
+                    store.devMaintenanceTab = .ai
+                    store.openFromOverview(.devMaintenance)
+                }
+            ))
+        }
+
+        // 2) Large Files & Duplicates (direct jump to the dedicated Clutter page)
         cards.append(SpecialtyCardItem(
             id: "large",
             symbol: "doc.on.doc.fill",
@@ -1284,22 +1518,29 @@ struct SmartCleanHomeView: View {
             value: largeBytes > 0 ? ByteFormat.string(largeBytes) : "查看整理",
             title: "大文件与重复项",
             subtitle: largeSub.isEmpty ? "100 MB 以上大文件与安装包" : largeSub,
+            isBusy: false,
+            quickActionLabel: nil,
+            quickAction: nil,
             action: { store.openFromOverview(.clutter) }
         ))
 
-        // 2) CLI & Snapshots
+        // 3) System & Pro Tools (only shown when pro tools or snapshots exist on this Mac)
         if !cliProbes.isEmpty || snapCount > 0 {
             let sub = [
-                cliProbes.isEmpty ? nil : "\(cliProbes.count) 个开发工具",
-                snapCount > 0 ? "\(snapCount) 份快照" : nil
+                cliProbes.isEmpty ? nil : "\(cliProbes.count) 项专业工具缓存",
+                snapCount > 0 ? "\(snapCount) 份本地快照" : nil
             ].compactMap { $0 }.joined(separator: " · ")
+            let cliBusy = storageTools.activity != nil
             cards.append(SpecialtyCardItem(
                 id: "cli",
-                symbol: "terminal.fill",
+                symbol: "gearshape.2.fill",
                 tint: Theme.amber,
-                value: cliBytes > 0 ? ByteFormat.string(cliBytes) : (snapCount > 0 ? "\(snapCount) 份快照" : "可释放"),
-                title: "开发工具与快照",
-                subtitle: sub,
+                value: cliBytes > 0 ? ByteFormat.string(cliBytes) : (snapCount > 0 ? "\(snapCount) 份快照" : "按需维护"),
+                title: "系统与专业工具",
+                subtitle: cliBusy ? "正在后台清理中…" : sub,
+                isBusy: false,
+                quickActionLabel: nil,
+                quickAction: nil,
                 action: {
                     if !cliProbes.isEmpty {
                         store.devMaintenanceTab = .cli
@@ -1312,19 +1553,27 @@ struct SmartCleanHomeView: View {
             ))
         }
 
-        // 3) Chat & Local AI
-        if chatBytes > 0 || readOnlyAIBytes > 0 || !result.chatApps.isEmpty {
-            let total = chatBytes + readOnlyAIBytes
+        // 4) Uninstalled App Leftovers & Stale Updaters
+        let leftoverBytes = store.safeOrphanBytes
+        let staleUpdaterBytes = (store.aiHiddenReport?.findings ?? [])
+            .filter { $0.toolID == "updater" }
+            .reduce(Int64(0)) { $0 + $1.bytes }
+        let residualBytes = leftoverBytes + staleUpdaterBytes
+        if residualBytes > 0 {
             cards.append(SpecialtyCardItem(
-                id: "chat",
-                symbol: "message.fill",
-                tint: Theme.green,
-                value: total > 0 ? ByteFormat.string(total) : "查看指引",
-                title: "聊天与本地模型",
-                subtitle: chatBytes > 0 ? "微信 / 飞书 · 只读指引" : "AI 工具与本地模型盘点",
+                id: "leftovers-updaters",
+                symbol: "clock.badge.checkmark",
+                tint: Theme.indigo,
+                value: ByteFormat.string(residualBytes),
+                title: "已卸载残留与旧更新",
+                subtitle: "已删软件残留与超 7 天未安装更新包",
+                isBusy: false,
+                quickActionLabel: nil,
+                quickAction: nil,
                 action: {
-                    if chatBytes > 0 {
-                        store.openFromOverview(.chatAI)
+                    if leftoverBytes >= staleUpdaterBytes {
+                        store.appsSystemTab = .leftovers
+                        store.openFromOverview(.apps)
                     } else {
                         store.devMaintenanceTab = .ai
                         store.openFromOverview(.devMaintenance)
@@ -1333,7 +1582,7 @@ struct SmartCleanHomeView: View {
             ))
         }
 
-        // 4) Top system/reconciler finding (e.g. Trash bloat, Spotlight bloat, APFS gap)
+        // 5) Top system/reconciler finding (e.g. Trash bloat, Spotlight bloat, APFS gap)
         for finding in reconcilerFindingsList.prefix(2) {
             cards.append(SpecialtyCardItem(
                 id: finding.id,
@@ -1342,6 +1591,9 @@ struct SmartCleanHomeView: View {
                 value: finding.bytes > 0 ? ByteFormat.string(finding.bytes) : finding.actionLabel,
                 title: finding.title,
                 subtitle: "点击\(finding.actionLabel)",
+                isBusy: reconciler.activeTaskLabel != nil,
+                quickActionLabel: nil,
+                quickAction: nil,
                 action: { trigger(finding.action) }
             ))
         }
@@ -1350,7 +1602,7 @@ struct SmartCleanHomeView: View {
         let gridCols = Array(repeating: GridItem(.flexible(), spacing: 10), count: colCount)
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("深度专项释放（点卡片进入对应页面或逐项确认）")
+            Text("深入清理空间（按类别查看，由你决定清理什么）")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.ink2)
                 .padding(.horizontal, 2)
@@ -1359,12 +1611,14 @@ struct SmartCleanHomeView: View {
                 ForEach(cards) { card in
                     Button(action: card.action) {
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 IconTile(symbol: card.symbol, tint: card.tint, size: 28)
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Theme.ink3)
+                                if card.quickActionLabel == nil {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Theme.ink3)
+                                }
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(card.value)
@@ -1384,10 +1638,25 @@ struct SmartCleanHomeView: View {
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .appleGroupedCard(radius: 14)
                     }
                     .buttonStyle(.plain)
-                    .disabled(reconciler.activeTaskLabel != nil || storageTools.activity != nil || store.isCleaning)
+                    .overlay(alignment: .topTrailing) {
+                        if let qLabel = card.quickActionLabel, let qAction = card.quickAction {
+                            Button(qLabel, action: qAction)
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(card.tint)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(card.tint.opacity(0.14)))
+                                .padding(.top, 13)
+                                .padding(.trailing, 13)
+                        }
+                    }
+                    .opacity(card.isBusy ? 0.55 : 1)
+                    .disabled(card.isBusy || store.isCleaning)
                 }
             }
         }
@@ -1542,16 +1811,74 @@ struct SmartCleanHomeView: View {
     @ViewBuilder
     private var statusBanners: some View {
         if let activeTask = reconciler.activeTaskLabel ?? (reconciler.isProbingAdmin ? "正在核查深层系统目录…" : nil) ?? storageTools.activity {
-            HStack(spacing: 12) {
-                IconTile(symbol: "arrow.triangle.2.circlepath", tint: Theme.blue, size: 24)
-                Text(activeTask)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 10)
-                ScanProgressBar(fraction: nil, fill: Theme.accent, glow: Theme.cyan)
-                    .frame(width: 120, height: 5)
-                ToolTag(text: "处理中", tint: Theme.blue)
+            let isCLITask = storageTools.activity != nil && !storageTools.activeCLISteps.isEmpty
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    ProgressView().controlSize(.small)
+                    Text(activeTask)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 10)
+                    if isCLITask {
+                        Button(expandActiveTaskDrawer ? "收起详情" : "查看进度") {
+                            withAnimation(.easeOut(duration: 0.16)) { expandActiveTaskDrawer.toggle() }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.blue)
+
+                        Button("取消") {
+                            storageTools.cancelCLIActivity()
+                            expandActiveTaskDrawer = false
+                        }
+                        .buttonStyle(ToolbarButtonStyle(tinted: false))
+                    } else {
+                        ToolTag(text: "处理中", tint: Theme.blue)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if isCLITask {
+                        withAnimation(.easeOut(duration: 0.16)) { expandActiveTaskDrawer.toggle() }
+                    }
+                }
+
+                if isCLITask && expandActiveTaskDrawer {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Divider()
+                        ForEach(storageTools.activeCLISteps) { step in
+                            HStack(spacing: 8) {
+                                switch step.status {
+                                case .waiting:
+                                    Image(systemName: "circle").font(.system(size: 11)).foregroundStyle(Theme.ink3)
+                                case .running:
+                                    ProgressView().controlSize(.mini)
+                                case .done(let ok, _):
+                                    Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(ok ? Theme.green : Theme.amber)
+                                case .cancelled:
+                                    Image(systemName: "xmark.circle").font(.system(size: 12)).foregroundStyle(Theme.ink3)
+                                }
+                                Text(step.id.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                Spacer()
+                                switch step.status {
+                                case .running:
+                                    Text("并发清理中…").font(.system(size: 11.5)).foregroundStyle(Theme.blue)
+                                case .done(let ok, let msg):
+                                    Text(ok ? "已完成" : msg).font(.system(size: 11.5)).foregroundStyle(ok ? Theme.green : Theme.amber).lineLimit(1)
+                                case .cancelled:
+                                    Text("已取消").font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+                                case .waiting:
+                                    Text("等待中").font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             .padding(12)
             .appleGroupedCard(radius: 12)
@@ -2018,7 +2345,7 @@ struct UnifiedCleanListView: View {
                                             Spacer()
                                             Text(ByteFormat.string(item.bytes)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
                                             Button("在访达中显示", systemImage: "folder") {
-                                                NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                                store.revealInFinder(item.url)
                                             }
                                             .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Theme.ink2)
                                         }
@@ -2153,7 +2480,7 @@ struct UnifiedCleanListView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .monospacedDigit()
                     Button("在访达中显示", systemImage: "folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                        store.revealInFinder(item.url)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
@@ -2199,7 +2526,7 @@ struct UnifiedCleanListView: View {
                 .font(.system(size: 13.5, weight: .semibold))
                 .monospacedDigit()
             Button("在访达中显示", systemImage: "folder") {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                store.revealInFinder(item.url)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)

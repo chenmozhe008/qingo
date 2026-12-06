@@ -129,19 +129,22 @@ struct CLICleanerAdapters: Sendable {
                 return ProbeResult(id: id, available: false, executablePath: nil, estimatedBytes: nil, summary: "未检测到 Xcode 模拟器工具")
             }
             let count = out.stdout.split(whereSeparator: \.isNewline).filter { $0.contains("(") && $0.contains(")") && !$0.hasPrefix("--") }.count
-            let summary = count > 0 ? "发现 \(count) 个不可用旧模拟器设备" : "当前无不可用模拟器"
+            let summary = count > 0 ? "发现 \(count) 个不可用旧模拟器，同时支持清理 90 天未用旧系统镜像" : "可清理不可用模拟器与 90 天未用的旧系统镜像"
             return ProbeResult(id: id, available: true, executablePath: bin, estimatedBytes: nil, summary: summary)
 
         case .docker:
             guard let bin = resolveExecutable("docker") else {
                 return ProbeResult(id: id, available: false, executablePath: nil, estimatedBytes: nil, summary: "未安装 Docker")
             }
+            let rawDisk = home.appending(path: "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+            let rawBytes = Self.directoryAllocatedSize(rawDisk)
+            let rawHint = rawBytes > 1_000_000_000 ? "（虚拟磁盘占 \(ByteFormat.string(rawBytes))）" : ""
             guard let out = try? run(bin, ["system", "df", "--format", "{{.Type}}:{{.Reclaimable}}"], 8), out.status == 0 else {
-                return ProbeResult(id: id, available: true, executablePath: bin, estimatedBytes: nil, summary: "Docker 未运行，启动后可清理")
+                return ProbeResult(id: id, available: true, executablePath: bin, estimatedBytes: rawBytes > 0 ? rawBytes : nil, summary: "Docker 未运行，启动后可清理\(rawHint)")
             }
             let lines = out.stdout.split(whereSeparator: \.isNewline).map(String.init)
-            let summary = lines.isEmpty ? "Docker 运行中，可安全清理无用镜像与缓存" : lines.joined(separator: " / ")
-            return ProbeResult(id: id, available: true, executablePath: bin, estimatedBytes: nil, summary: summary)
+            let summary = (lines.isEmpty ? "Docker 运行中，可安全清理无用镜像与缓存" : lines.joined(separator: " / ")) + rawHint
+            return ProbeResult(id: id, available: true, executablePath: bin, estimatedBytes: rawBytes > 0 ? rawBytes : nil, summary: summary)
 
         case .quickLook:
             let bin = "/usr/bin/qlmanage"
@@ -179,7 +182,10 @@ struct CLICleanerAdapters: Sendable {
             guard let bin = resolveExecutable("xcrun") else {
                 return ExecutionResult(id: id, succeeded: false, message: "未找到 xcrun。")
             }
-            return runSimple(id: id, executable: bin, arguments: ["simctl", "delete", "unavailable"], timeout: 60, successLabel: "不可用模拟器已清理。")
+            let devRes = runSimple(id: id, executable: bin, arguments: ["simctl", "delete", "unavailable"], timeout: 60, successLabel: "不可用模拟器已清理。")
+            // Best-effort prune of Xcode simulator runtimes unused for >90 days (each is 7–10 GB).
+            _ = try? run(bin, ["simctl", "runtime", "delete", "notUsedSinceDays", "90"], 60)
+            return devRes
 
         case .docker:
             guard let bin = resolveExecutable("docker") else {
@@ -255,13 +261,13 @@ struct CLICleanerAdapters: Sendable {
         let ioGroup = DispatchGroup()
 
         ioGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
+        Thread.detachNewThread {
             stdoutBuf.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
             ioGroup.leave()
         }
 
         ioGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
+        Thread.detachNewThread {
             stderrBuf.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
             ioGroup.leave()
         }

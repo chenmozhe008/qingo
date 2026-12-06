@@ -92,25 +92,38 @@ struct CreativeApp: Hashable, Sendable, Identifiable {
 
     // 剪辑与调色
     static let afterEffects = CreativeApp("ae", "After Effects", .video, short: "AE", apps: ["com.adobe.AfterEffects", "Adobe After Effects"],
-                                          folders: ["After Effects", "Adobe After Effects"], cleanHow: "也可在 AE 中选择「编辑 → 清理 → 所有内存与磁盘缓存」")
+                                          folders: ["After Effects", "Adobe After Effects"],
+                                          caches: ["Library/Caches/Adobe/After Effects"],
+                                          cleanHow: "磁盘与媒体缓存可直接在此清理；也可在 AE「编辑 → 清理」中释放")
     static let premiere = CreativeApp("premiere", "Premiere Pro", .video, short: "Premiere", apps: ["Adobe Premiere Pro"],
-                                      folders: ["Premiere Pro", "Adobe Premiere Pro"], cleanHow: "媒体缓存也可在 Premiere「设置 → 媒体缓存」中删除")
+                                      folders: ["Premiere Pro", "Adobe Premiere Pro"], cleanHow: "媒体缓存可直接在此清理，不影响工程与原素材")
     static let mediaEncoder = CreativeApp("ame", "Media Encoder", .video, apps: ["Adobe Media Encoder"], folders: ["Media Encoder", "Adobe Media Encoder"])
     static let audition = CreativeApp("audition", "Audition", .video, apps: ["Adobe Audition"], folders: ["Audition", "Adobe Audition"])
     static let adobeMedia = CreativeApp("adobe-common", "Adobe 媒体缓存", .video, short: "Adobe 软件",
                                         caches: ["Library/Application Support/Adobe/Common/Media Cache Files",
                                                  "Library/Application Support/Adobe/Common/Media Cache",
-                                                 "Library/Application Support/Adobe/Common/Peak Files"],
-                                        cleanHow: "AE、Premiere 共用的媒体缓存")
+                                                 "Library/Application Support/Adobe/Common/Peak Files",
+                                                 "Library/Application Support/Adobe/Common/Team Projects Cache"],
+                                        cleanHow: "AE、Premiere 共用的媒体与波形缓存，可直接安全清理")
     static let finalCut = CreativeApp("fcp", "Final Cut Pro", .video, short: "Final Cut", apps: ["com.apple.FinalCut"],
-                                      cleanHow: "渲染文件请在 Final Cut 中选中资源库，选择「文件 → 删除已生成的资源库文件」")
+                                      cleanHow: "支持直接识别并清理资源库中的渲染文件（Render Files），不碰原始素材")
     static let davinci = CreativeApp("resolve", "DaVinci Resolve", .video, short: "达芬奇", apps: ["com.blackmagic-design.DaVinciResolve", "DaVinci Resolve"],
-                                     folders: ["DaVinci Resolve"], cleanHow: "渲染缓存请在达芬奇中选择「播放 → 删除渲染缓存」")
+                                     folders: ["DaVinci Resolve"],
+                                     caches: ["Library/Caches/Blackmagic Design"],
+                                     cleanHow: "支持直接识别并清理 CacheClip 渲染缓存与优化媒体，绝不碰项目数据库")
     static let jianying = CreativeApp("jianying", "剪映专业版", .video, short: "剪映", apps: ["com.lemon.lvpro", "剪映专业版", "VideoFusion-macOS"],
-                                      roots: ["Movies/JianyingPro"], caches: ["Movies/JianyingPro/User Data/Cache", "Movies/JianyingPro/User Data/CEF/Cache", "Movies/JianyingPro/User Data/CEF/GrShaderCache"],
-                                      cleanHow: "缓存可在此清理，不影响草稿；也可在剪映「全局设置 → 缓存管理」中清理")
+                                      roots: ["Movies/JianyingPro"],
+                                      caches: ["Movies/JianyingPro/User Data/Cache",
+                                               "Movies/JianyingPro/User Data/CEF/Cache",
+                                               "Movies/JianyingPro/User Data/CEF/GrShaderCache",
+                                               "Movies/JianyingPro/User Data/Log",
+                                               "Movies/JianyingPro/User Data/Download"],
+                                      cleanHow: "缓存、日志与临时下载包可直接在此清理，不影响草稿工程与原素材")
     static let capcut = CreativeApp("capcut", "CapCut", .video, apps: ["com.lemon.lvoverseas", "CapCut"],
-                                    roots: ["Movies/CapCut"], caches: ["Movies/CapCut/User Data/Cache"])
+                                    roots: ["Movies/CapCut"],
+                                    caches: ["Movies/CapCut/User Data/Cache",
+                                             "Movies/CapCut/User Data/Log",
+                                             "Movies/CapCut/User Data/Download"])
     static let filmora = CreativeApp("filmora", "万兴喵影 Filmora", .video, short: "Filmora", apps: ["Wondershare Filmora", "万兴喵影"],
                                      folders: ["Wondershare Filmora", "Filmora"])
     static let obs = CreativeApp("obs", "OBS Studio", .video, short: "OBS", apps: ["com.obsproject.obs-studio"], folders: ["obs-studio"])
@@ -160,19 +173,45 @@ struct CreativeApp: Hashable, Sendable, Identifiable {
     static let chatbox = CreativeApp("chatbox", "Chatbox", .aiChat, apps: ["xyz.chatboxapp.app", "Chatbox"], folders: ["xyz.chatboxapp.app", "Chatbox"])
 
     // AI Coding 与智能体
-    static let cursor = CreativeApp("cursor", "Cursor", .aiCode, apps: ["Cursor"], folders: ["Cursor"], roots: [".cursor"], cleanHow: editorHow("Cursor"))
+    static let cursor = CreativeApp("cursor", "Cursor", .aiCode, apps: ["Cursor"], folders: ["Cursor"], roots: [".cursor"],
+                                    caches: ["Library/Application Support/Cursor/CachedData",
+                                             "Library/Application Support/Cursor/CachedExtensionVSIXs",
+                                             "Library/Application Support/Cursor/logs"],
+                                    cleanHow: editorHow("Cursor"))
     static let windsurf = CreativeApp("windsurf", "Windsurf", .aiCode, apps: ["Windsurf"], folders: ["Windsurf"], roots: [".windsurf", ".codeium"],
+                                      caches: ["Library/Application Support/Windsurf/CachedData",
+                                               "Library/Application Support/Windsurf/CachedExtensionVSIXs",
+                                               "Library/Application Support/Windsurf/logs"],
                                       cleanHow: editorHow("Windsurf"))
-    static let trae = CreativeApp("trae", "Trae", .aiCode, apps: ["Trae"], folders: ["Trae", "Trae CN"], roots: [".trae", ".trae-cn"], cleanHow: editorHow("Trae"))
-    static let qoder = CreativeApp("qoder", "Qoder", .aiCode, apps: ["Qoder"], folders: ["Qoder"], roots: [".qoder"], cleanHow: editorHow("Qoder"))
+    static let trae = CreativeApp("trae", "Trae", .aiCode, apps: ["Trae"], folders: ["Trae", "Trae CN"], roots: [".trae", ".trae-cn"],
+                                  caches: ["Library/Application Support/Trae/CachedData",
+                                           "Library/Application Support/Trae/CachedExtensionVSIXs",
+                                           "Library/Application Support/Trae/logs",
+                                           "Library/Application Support/Trae CN/CachedData",
+                                           "Library/Application Support/Trae CN/CachedExtensionVSIXs",
+                                           "Library/Application Support/Trae CN/logs"],
+                                  cleanHow: editorHow("Trae"))
+    static let qoder = CreativeApp("qoder", "Qoder", .aiCode, apps: ["Qoder"], folders: ["Qoder"], roots: [".qoder"],
+                                   caches: ["Library/Application Support/Qoder/CachedData",
+                                            "Library/Application Support/Qoder/CachedExtensionVSIXs",
+                                            "Library/Application Support/Qoder/logs"],
+                                   cleanHow: editorHow("Qoder"))
     static let codebuddy = CreativeApp("codebuddy", "CodeBuddy", .aiCode, apps: ["CodeBuddy"], folders: ["CodeBuddy", "CodeBuddy CN", "CodeBuddyExtension"], roots: [".codebuddy"])
     static let workbuddy = CreativeApp("workbuddy", "WorkBuddy", .aiCode, apps: ["com.tencent.workbuddy.mac", "com.workbuddy.workbuddy", "WorkBuddy"],
                                        folders: ["WorkBuddy", "com.tencent.workbuddy.mac", "com.workbuddy.workbuddy"], roots: [".workbuddy"],
                                        caches: [".workbuddy/binaries/node/cli-connector-cache"])
-    static let kiro = CreativeApp("kiro", "Kiro", .aiCode, apps: ["Kiro"], folders: ["Kiro"], roots: [".kiro"], cleanHow: editorHow("Kiro"))
+    static let kiro = CreativeApp("kiro", "Kiro", .aiCode, apps: ["Kiro"], folders: ["Kiro"], roots: [".kiro"],
+                                  caches: ["Library/Application Support/Kiro/CachedData",
+                                           "Library/Application Support/Kiro/CachedExtensionVSIXs",
+                                           "Library/Application Support/Kiro/logs"],
+                                  cleanHow: editorHow("Kiro"))
     static let vscode = CreativeApp("vscode", "VS Code", .aiCode, apps: ["com.microsoft.VSCode"], folders: ["Code", "com.microsoft.VSCode"], roots: [".vscode"],
-                                    cleanHow: editorHow(" VS Code "))
-    static let zed = CreativeApp("zed", "Zed", .aiCode, apps: ["dev.zed.Zed"], folders: ["Zed", "dev.zed.Zed"])
+                                    caches: ["Library/Application Support/Code/CachedData",
+                                             "Library/Application Support/Code/CachedExtensionVSIXs",
+                                             "Library/Application Support/Code/logs"],
+                                    cleanHow: editorHow("VS Code"))
+    static let zed = CreativeApp("zed", "Zed", .aiCode, apps: ["dev.zed.Zed"], folders: ["Zed", "dev.zed.Zed"],
+                                 caches: ["Library/Logs/Zed"])
     static let lingma = CreativeApp("lingma", "通义灵码", .aiCode, short: "灵码", roots: [".lingma"])
     static let comate = CreativeApp("comate", "文心快码", .aiCode, short: "Comate", roots: [".comate"])
     static let claudeCode = CreativeApp("claude-code", "Claude Code", .aiCode, folders: ["claude-cli-nodejs"], roots: [".claude"],

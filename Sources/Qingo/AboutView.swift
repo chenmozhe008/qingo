@@ -71,6 +71,7 @@ private enum Comparison {
 
 struct AboutView: View {
     @ObservedObject var store: ScanStore
+    @State private var copiedCommand: String?
 
     var body: some View {
         GeometryReader { geometry in
@@ -162,6 +163,115 @@ struct AboutView: View {
         }
         .padding(4)
         .background(RoundedRectangle(cornerRadius: 11).fill(Theme.fill(0.07)))
+    }
+
+    // MARK: AI Tools (Local MCP)
+
+    private var mcpBinaryPath: String {
+        let bundled = Bundle.main.bundleURL.appending(path: "Contents/MacOS/qingo-mcp").path
+        if FileManager.default.isExecutableFile(atPath: bundled) {
+            return bundled
+        }
+        return "/Applications/小清.app/Contents/MacOS/qingo-mcp"
+    }
+
+    private var mcpJSONSnippet: String {
+        """
+        {
+          "mcpServers": {
+            "qingo": {
+              "command": "\(mcpBinaryPath)"
+            }
+          }
+        }
+        """
+    }
+
+    private var claudeMCPCommand: String {
+        "claude mcp add qingo -- \"\(mcpBinaryPath)\""
+    }
+
+    private var codexMCPCommand: String {
+        "codex mcp add qingo -- \"\(mcpBinaryPath)\""
+    }
+
+    private var mcpIntegration: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("接入 AI 工具（本机 MCP 服务）")
+                    .font(.system(size: 16, weight: .bold))
+                Text("内置轻量本机 MCP 服务（stdio），可接入 Antigravity、Claude Code、Codex、Cursor、Windsurf 或 ChatGPT 桌面版。仅在本机运行，严格只读诊断与 Dry-Run 预览，绝不静默删除任何文件；需要清理时通过 qingo:// 拉起小清由你确认。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("开放的能力（4 个安全工具）")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ink2)
+                VStack(alignment: .leading, spacing: 6) {
+                    mcpToolRow("get_disk_health", "三层空间诊断（真实可用 / APFS 可清除 / 运行态 Swap 与重启建议）")
+                    mcpToolRow("scan_ai_space", "只读排查 Claude Code / Codex / Antigravity / Hugging Face / 达芬奇缓存与绝对路径")
+                    mcpToolRow("preview_safe_cleanup", "Dry-Run 预览可安全清理的常规缓存项数与预计释放空间")
+                    mcpToolRow("open_qingo", "通过 qingo:// 拉起小清并直达对应页面，由你在界面确认清理")
+                }
+                .padding(14)
+                .glass(radius: 14)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("一键复制配置")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ink2)
+
+                HStack(spacing: 10) {
+                    Button {
+                        AppInfo.copy(claudeMCPCommand)
+                        copiedCommand = claudeMCPCommand
+                    } label: {
+                        Label(copiedCommand == claudeMCPCommand ? "已复制 Claude Code 命令" : "复制 Claude Code 命令", systemImage: "terminal")
+                    }
+                    .buttonStyle(ToolbarButtonStyle(tinted: true))
+
+                    Button {
+                        AppInfo.copy(codexMCPCommand)
+                        copiedCommand = codexMCPCommand
+                    } label: {
+                        Label(copiedCommand == codexMCPCommand ? "已复制 Codex 命令" : "复制 Codex 命令", systemImage: "terminal")
+                    }
+                    .buttonStyle(ToolbarButtonStyle(tinted: false))
+
+                    Button {
+                        AppInfo.copy(mcpJSONSnippet)
+                        copiedCommand = mcpJSONSnippet
+                    } label: {
+                        Label(copiedCommand == mcpJSONSnippet ? "已复制 MCP JSON" : "复制通用 MCP JSON", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(ToolbarButtonStyle(tinted: false))
+                }
+
+                Text(mcpJSONSnippet)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Theme.ink2)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill(0.05)))
+            }
+        }
+    }
+
+    private func mcpToolRow(_ name: String, _ desc: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(name)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.blue)
+                .frame(width: 158, alignment: .leading)
+            Text(desc)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.ink2)
+        }
     }
 
     // MARK: Intro

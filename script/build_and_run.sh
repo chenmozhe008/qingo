@@ -6,7 +6,7 @@ APP_NAME="小清"
 EXECUTABLE_NAME="Qingo"
 BUNDLE_ID="io.github.chenmozhe008.qingo"
 MIN_SYSTEM_VERSION="14.0"
-APP_VERSION="1.25.0"
+APP_VERSION="1.26.0"
 # 默认生成开发版；正式包必须明确指定，并从版本标签对应的干净源码构建。
 DEV_BUILD=1
 if [[ "${QINGO_RELEASE_BUILD:-0}" == "1" ]]; then
@@ -30,12 +30,18 @@ APP_BINARY="$APP_MACOS/$EXECUTABLE_NAME"
 cd "$ROOT_DIR"
 # Release build: the debug build is several times slower and made long lists stutter while scrolling.
 swift build -c release
-BUILD_BINARY="$(swift build -c release --show-bin-path)/$EXECUTABLE_NAME"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BUILD_BINARY="$BIN_DIR/$EXECUTABLE_NAME"
+MCP_BINARY="$BIN_DIR/qingo-mcp"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
+if [[ -f "$MCP_BINARY" ]]; then
+  cp "$MCP_BINARY" "$APP_MACOS/qingo-mcp"
+  chmod +x "$APP_MACOS/qingo-mcp"
+fi
 if [[ ! -f "$ROOT_DIR/Resources/AppIcon.icns" || "$ROOT_DIR/Resources/AppIcon-source.png" -nt "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   "$ROOT_DIR/script/build_icon.sh"
 fi
@@ -83,6 +89,13 @@ cat >"$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>NSDesktopFolderUsageDescription</key><string>小清仅在扫描空间占用时读取「桌面」文件大小，不会未经确认修改任何文件。</string>
   <key>NSDocumentsFolderUsageDescription</key><string>小清仅在扫描空间占用时读取「文稿」文件大小，不会未经确认修改任何文件。</string>
   <key>NSRemovableVolumesUsageDescription</key><string>小清仅在你选择扫描外接磁盘时读取其空间占用。</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
+      <key>CFBundleURLSchemes</key><array><string>qingo</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
