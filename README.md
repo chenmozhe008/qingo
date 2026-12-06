@@ -2,11 +2,11 @@
 
 <img src="docs/images/icon.png" width="128" alt="小清图标">
 
-# 小清：Mac 清理工具
+# 小清（Qingo）
 
-**Qingo**，AI 时代的 Mac 清理工具
+**开源免费的 macOS 磁盘清理工具 · Apple 原生大众体验 × 超越付费软件的清理力 × 内置通用 Agent（MCP）能力**
 
-面向影视创作者与开发者的 Mac 清理工具。识别剪映、达芬奇、Adobe 系列等剪辑软件，以及 Codex、Claude Code、Cursor 等 AI 工具的缓存，一键清理，不影响项目、素材与对话。
+面向所有 Mac 用户、影视创作者与开发者：日常「快速清理」几秒极简释放；深度清理直接接管 **达芬奇 / Final Cut Pro / Adobe / 剪映 / Electron 全家桶 / Xcode / 全语言包缓存 / 过期更新包**，同时死守微信聊天记录、剪辑工程、代码仓库与历史对话安全；内置标准 **MCP 服务**，支持 **Codex、Claude Code、Antigravity、WorkBuddy** 等任意 Agent 工具。
 
 简体中文 | [English](README.en.md)
 
@@ -14,147 +14,90 @@
 ![Platform](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-555)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?logo=swift)
-
-https://github.com/user-attachments/assets/ccfc8bf3-701b-47a5-988b-591e62be3ad2
-
-<img src="docs/images/overview-light.png" alt="总览（浅色）" width="900">
+![MCP Ready](https://img.shields.io/badge/MCP-Agent%20Ready-108f78)
 
 </div>
 
-AI 工具和创作软件会在 Mac 上留下大量运行时、缓存和模型文件，常达数 GB。通用清理工具难以区分哪些可以重建、哪些是对话和作品。小清按工具识别这些文件：清理可重建的缓存，保留项目、对话和模型。
+---
 
-原生 SwiftUI 应用，支持浅色 / 深色 / 自动外观；自动模式跟随 macOS 外观设置，macOS 26 上使用系统液态玻璃效果。
+## 为什么选择小清？
 
-## 主要特点
+| 维度 | 传统付费清理工具（CleanMyMac / BuhoCleaner 等） | 小清（Qingo v1.26+） |
+|---|---|---|
+| **价格与开源** | 订阅或买断付费、闭源 | **完全免费、MIT 开源**，每条清理规则都在源码中公开可查 |
+| **安全与恢复** | 多数直接永久删除 | **优先移至废纸篓，支持一键撤销**；聊天记录、工程与代码写死保护 |
+| **日常与深度分离** | 容易混为一谈或满屏专业术语 | **快速清理**极简秒清；**深度体检**按大众 4 分类自适应呈现，没装专业软件绝不打扰 |
+| **影视与开发大户** | 仅扫通用应用缓存或浅层目录 | **直接接管**达芬奇 `CacheClip`、FCP `Render Files`、Adobe 媒体缓存、Xcode 调试符号与全语言包缓存 |
+| **个人历史保护** | 易误把对话/工作区当缓存清掉 | 按软件严格分层：**Codex 等历史对话默认折叠不选中**，需手动展开才处理 |
+| **AI Agent 联动** | 无原生 Agent 协议支持 | **内置本地 `qingo-mcp`**，一句话让 Codex / Claude Code / Antigravity / WorkBuddy 自动清缓存 |
 
-- **快速清理与深度体检**：侧边栏精简为「快速清理、深度体检、空间透视、大文件与重复项、应用卸载」五大入口。快速清理 3–5 秒排查常规缓存；深度体检一次性梳理全盘缓存、大文件、重复副本、开发工具、聊天记录、卸载残留与系统隐藏空间，扫出后点卡片确认即可处理并支持一键返回。
-- **识别 AI Coding 工具**：支持 Cursor、Claude Code、Codex、WorkBuddy、CodeBuddy、Trae、Qoder 等主流 AI Coding 与智能体工具，以及 Ollama、LM Studio 等本地模型。清理运行时文件、下载包、界面缓存和日志；保留对话记录、工作区、扩展和模型。
-- **识别影视创作软件**：支持剪映、达芬奇、After Effects、Premiere、Final Cut、Blender 等剪辑和设计软件。直接清理剪映缓存、AE 磁盘缓存和 Adobe 媒体缓存；达芬奇、Final Cut 的渲染缓存提供软件内清理路径；保留项目、草稿和素材。
-- **一键清理**：只列出可自动重建的缓存，默认全选，点击即清理，软件运行时也可清理。文件移到废纸篓，可撤销；不会自动清空废纸篓。
-- **通讯与办公（微信 / 企业微信 / 飞书）**：显示检测到本地数据的应用；缓存由小清直接清理，包括程序缓存、小程序缓存、朋友圈缓存和日志；聊天记录、聊天中的图片和文件、企业微信微盘不清理。会带来副作用的也不清理：微信的账号数据（删了要重新扫码登录）、企业微信的界面资源包与头像图片缓存（删了要重新下载、头像全部重新加载）。页面提供微信、企业微信的聊天记录管理路径，以及飞书自身的缓存清理路径和注意事项。
-- **开发缓存**：快速扫描时在后台检查代码文件夹，总览单独显示构建缓存，不并入一键清理；进入「开发缓存」页按项目查看和清理。
-- **剩余空间提醒**：可用空间低于 10 GB 时发送系统通知，小清未打开时也会提醒；点按通知即开始快速扫描。可在菜单「小清 › 剩余空间较少时提醒」中关闭。
-- **一键更新**：有新版本时在小清内下载、校验并自动替换，完成后重新打开。
-- **空间变化报告**：可用空间明显减少时，列出与之前的快速扫描相比增加最多的项目及原因，可直接清理；附近几天的可用空间曲线。
-- **开源**：清理规则全部在代码中，可供查验。仅在检查更新时访问 GitHub（每天最多一次，可关闭），不上传任何数据，扫描结果仅保存在本机。
+---
 
-## 截图
+## 核心功能亮点
 
-| 创作与 AI 工具：按工具区分缓存和作品 | 通讯与办公：可直接清理的缓存，以及聊天中的文件 |
-| --- | --- |
-| <img src="docs/images/tools.png" alt="创作与 AI 工具"> | <img src="docs/images/wechat.png" alt="常用通讯"> |
-| **开发缓存：按项目列出构建缓存** | **深色模式** |
-| <img src="docs/images/dev.png" alt="开发缓存"> | <img src="docs/images/overview-dark.png" alt="深色模式"> |
+### 1. Apple 原生极简体验：轻重分离，大众开箱即用
+- **快速清理（日常 90% 场景）**：3–5 秒扫出 100% 可安全重建的常规缓存，点击即可释放，零心智负担。
+- **深度体检（全盘空间诊断）**：按大众一眼懂的 4 大分类组织——**应用空间清理**、**大文件与重复项**、**系统与专业工具**（仅本机已安装时出现）、**已卸载残留与旧更新**。
+- **三大独立实用工具**：侧边栏常驻 **空间透视**（可视化钻取大目录）、**大文件与重复项**（支持空格快速预览，访达删完实时同步）、**应用管理**（彻底卸载并清理残留）。
+- **独立「设置（⌘,）」与运行态诊断**：统一收口外观（浅色/深色/跟随系统）、低空间提醒、自动更新、权限白名单与 Agent 接入；当系统虚拟内存（Swap）长期占用过大时，提醒并支持二次确认**一键重启 Mac 释放**。
 
-<p align="center"><img src="docs/images/about.png" alt="关于" width="720"></p>
+### 2. 超越付费软件的清理引擎（动辄释放 10–80 GB）
+- **动态 Electron / Chromium 全家桶纯缓存**：自动识别飞书、Notion、Slack、Discord、WorkBuddy、浏览器等应用的 `Cache / Code Cache / GPUCache / DawnCache / Service Worker/CacheStorage` 等可重建叶目录，严禁触碰 `Local Storage / IndexedDB / Cookies` 登录态。
+- **影视软件缓存直接接管**：直接识别并清理 **DaVinci Resolve**（`CacheClip / OptimizedMedia / ProxyMedia`）、**Final Cut Pro**（资源库内 `Render Files`）、**Adobe**（`Common/Media Cache Files / Peak Files / Team Projects Cache` & After Effects 磁盘缓存）、**剪映专业版 / CapCut** 扩展缓存，绝不触碰工程数据库、草稿与原始素材。
+- **开发者与包管理全覆盖**：覆盖 **Xcode**（`DerivedData / Previews / iOS & watchOS DeviceSupport / CoreSimulator Caches` 及 90 天未使用旧模拟器）、**Playwright**（同引擎保新清旧）、**SwiftPM / CocoaPods / Homebrew / pnpm / npm / uv / pip / Yarn / Bun / Go / Conda / Gradle** 缓存，以及 **Cursor / VS Code / Windsurf / Trae / Qoder / Kiro** 失效工作区与 **Claude Code** 已删项目孤儿日志。
+- **高频通讯、云盘与过期更新包**：支持 Telegram 云端媒体缓存、Apple 邮件附件本地副本、Google Drive 离线缓存，以及超过 7 天未安装的 Sparkle / Electron 过期更新包；**微信 / 飞书 / 企业微信** 严格保护聊天记录不删，仅清外围缓存并提供软件内瘦身指引。
 
-## 扫描范围
+### 3. 内置通用 Agent 能力（`qingo-mcp`）：让 AI 帮你自动管磁盘
+小清安装包内直接自带本地 stdio MCP 服务（`小清.app/Contents/MacOS/qingo-mcp`），在 **设置 → Agent 工具接入（MCP）** 中一键复制通用配置，即可接入 **Codex、Claude Code、Antigravity、WorkBuddy** 或任意支持 MCP 的 Agent / 自动化中台：
+- **安全缓存后台自动清理**：支持 `run_safe_autoclean(mode: "quick" | "deep", dry_run)`，先试跑预览或直接清理 100% 绝对安全的可重建缓存，结果自动写入小清「清理记录」（可在设置中一键开关）。
+- **大户清单人工审批**：`scan_human_review_items` 与 `get_disk_health` 只读汇总大文件、重复素材、Codex 历史对话、本地大模型、聊天占用与 Swap 重启建议，绝不自作主张删个人数据。
+- **直达界面确认**：支持 `qingo://open?page=quick|deep|ai|clutter|space|apps|settings` 一键拉起小清对应页面由你拍板。
 
-| 分类 | 内容 | 处理方式 |
-| --- | --- | --- |
-| 可清理缓存 | 应用缓存、npm / pip / uv 等包缓存、更新安装包 | 一键清理，默认全选 |
-| 创作与 AI 工具 | 按「剪辑与调色 / 设计与三维 / AI 生图与视频 / AI 助手 / AI Coding 与智能体 / 本地模型」分组 | 只列出可重建的缓存和日志 |
-| 通讯与办公（微信 / 企业微信 / 飞书） | 占用大小、可直接清理的缓存，以及聊天中的文件和聊天记录 | 缓存可清理，聊天记录和聊天中的文件不删除 |
-| 大文件 | 超过 1 GB 的文件、安装包和项目文件夹（完整扫描） | 文件和安装包需确认后删除，项目文件夹仅显示大小 |
+---
 
-快速扫描只检查常见缓存和已识别工具的目录，通常几秒到几十秒；完整扫描检查整个用户目录。
+## 下载与安装
 
-侧栏「工具」另提供两项功能：
+系统要求：**macOS 14 Sonoma 及以上**，**Apple 芯片（M1 及更新）**。
 
-- **开发缓存**：在代码文件夹（默认 `~/Coding`）中按项目列出构建缓存，清理后会自动重建。不影响代码、依赖和虚拟环境。
-- **卸载应用**：将应用及其在 `~/Library` 中的支持文件、缓存、偏好设置、窗口状态和后台程序一并移到废纸篓，可撤销。仅在固定目录中按 bundle id 和应用名精确匹配，移除范围包括该应用的对话、模型和设置，剪辑和设计软件的项目和草稿默认保留；详情页还列出不卸载也可移除的组件和应用内清理缓存的位置；不读取、不删除沙盒数据（Containers）。另提供「已删除应用的残留」清理：匹配规则严格，默认全选。
-
-## 支持的工具
-
-| 类别 | 工具 |
-| --- | --- |
-| 剪辑与调色 | After Effects、Premiere Pro、Media Encoder、Audition、Adobe 媒体缓存、Final Cut Pro、DaVinci Resolve、剪映专业版、CapCut、万兴喵影 Filmora、OBS Studio、Topaz Video |
-| 设计与三维 | Photoshop、Illustrator、Lightroom、Figma、Sketch、MasterGo、即时设计、Canva 可画、Blender、Cinema 4D、Houdini、Unreal Engine、Unity |
-| AI 生图与视频 | ComfyUI、DiffusionBee、Stable Diffusion WebUI、Fooocus、Pinokio、即梦、MiniMax Design、ArtCraft、AIGC 创作辅助工具 |
-| AI 助手 | ChatGPT、Claude、Perplexity、豆包、Kimi、通义千问、腾讯元宝、Cherry Studio、Chatbox |
-| AI Coding 与智能体 | Cursor、Windsurf、Trae、Qoder、CodeBuddy、WorkBuddy、Kiro、VS Code、Zed、通义灵码、文心快码、Claude Code、Codex、Gemini CLI、OpenCode、OpenClaw |
-| 本地模型 | Ollama、LM Studio、Hugging Face 模型、Jan、GPT4All、PyTorch 模型 |
-
-各工具可清理的目录和受保护的目录见 [`Sources/Qingo/CreativeApps.swift`](Sources/Qingo/CreativeApps.swift)。此外，「可清理缓存」还涵盖浏览器、办公软件等常用应用的缓存，以及 npm、pip、uv 等包管理器的缓存。
-
-## 下载安装
-
-要求：macOS 14 Sonoma 及以上，Apple 芯片（M1 及更新）。
-
-1. 在 [Releases](https://github.com/chenmozhe008/qingo/releases/latest) 下载 `Qingo-<版本>.zip`，双击解压，将「小清」拖到「应用程序」文件夹。
-2. 首次打开时，系统会提示无法验证开发者（小清未经 Apple 公证）。打开「系统设置 → 隐私与安全性」，在页面下方点击「仍要打开」，再次确认后即可打开，此后可正常启动。也可以在「终端」中运行以下命令，之后直接双击打开：
-
-   ```
+1. 前往 [Releases](https://github.com/chenmozhe008/qingo/releases/latest) 下载最新的 `Qingo-<版本>.zip`，解压后将「小清」拖入「应用程序」文件夹。
+2. 首次打开若提示「无法验证开发者」（小清免费开源，暂未购买 Apple 开发者公证）：打开「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
+   ```sh
    xattr -dr com.apple.quarantine /Applications/小清.app
    ```
-3. 如需扫描微信占用和更多缓存，在「系统设置 → 隐私与安全性 → 完全磁盘访问」中开启「小清」。
+3. 如需完整统计微信/飞书等受保护目录占用，可在「系统设置 → 隐私与安全性 → 完全磁盘访问」中开启「小清」。
+4. 已安装旧版的用户，打开小清即可自动检测到新版提示，一键下载校验并重启升级。
 
-## 常见问题
-
-**清理后，可用空间为什么没有变化？**
-小清只将文件移到废纸篓，不做永久删除。清空废纸篓后，空间才会释放。
-
-**清理错了，如何恢复？**
-清理完成后，可在 15 秒内点击结果条中的「撤销」，将本次清理的文件放回原位置。结果条收起后，也可以在废纸篓中选中文件，右键选择「放回原处」。
-
-**首次打开时，为什么提示「无法验证开发者」？**
-小清未经 Apple 公证。代码完全开源，可自行审阅，或从源代码构建。按「下载安装」第 2 步操作即可打开。
-
-**必须开启「完全磁盘访问」吗？**
-不是必需的。未开启时，小清仍可扫描常见缓存和大部分工具目录；微信、企业微信等受系统保护的目录无法读取，不计入结果。开启后重新扫描即可显示。小清未经 Apple 公证。从 1.16.4 起发布包使用固定签名，更新后通常不需要重新开启；从更早的版本更新到 1.16.4 时需要重新开启一次。
-
-**与通用清理工具有什么区别？**
-通用清理工具通常按类别汇总（应用缓存、系统垃圾等），难以区分同一工具目录中哪些是缓存、哪些是对话和作品。小清按工具逐一识别，只列出可自动重建的缓存，逐项注明名称、位置和可清理的原因；清理只移到废纸篓，可撤销。
-
-**小清会联网或上传数据吗？**
-不会。小清不包含任何网络请求代码，扫描结果仅保存在本机。
-
-**如何卸载小清？**
-退出小清，将「应用程序」中的「小清」移到废纸篓。如需同时移除扫描记录和设置，再删除 `~/Library/Application Support/Qingo` 文件夹和 `~/Library/Preferences/io.github.chenmozhe008.qingo.plist`。
+---
 
 ## 从源代码构建
 
-需要 Xcode 或 Swift 命令行工具：
+需要 Xcode 或 Swift 6 命令行工具：
 
 ```sh
 git clone https://github.com/chenmozhe008/qingo.git
 cd qingo
-./script/build_and_run.sh --package   # 生成 dist/小清.app
-./script/test.sh                      # 运行测试
-./script/package_release.sh           # 生成发布用的 tmp/release/Qingo-<版本>.zip
+./script/build_and_run.sh --package   # 编译生成 dist/小清.app（含 qingo-mcp）
+./script/test.sh                      # 运行全部 147 项单元测试
+./script/package_release.sh           # 打出签名并剥离调试符号的发布包
 ```
 
-本机存在 Apple Development 证书时使用该证书签名，否则自动使用临时签名（ad-hoc）。发布包使用固定的自签名证书并去除调试符号，不含构建机器的信息。
+---
 
-## 添加工具支持
+## 安全底线
 
-工具清单在 [`Sources/Qingo/CreativeApps.swift`](Sources/Qingo/CreativeApps.swift)，每个工具对应一条定义，主要字段如下：
+- 扫描严格只读，不跟随符号链接、不跨卷。
+- 所有清理项严格遵循 [`Sources/Qingo/SafetyPolicy.swift`](Sources/Qingo/SafetyPolicy.swift) 单一真源：个人文档、照片库、代码仓库、凭据目录（`.ssh` / `.aws`）、微信/飞书聊天数据库、剪辑工程与原始素材、AI 记忆与历史对话在代码层硬拦截。
+- 除纯可重建叶缓存外，绝大多数清理优先移至废纸篓且支持撤销；小清永不自动清空废纸篓。
+- 除手动或自动检查 GitHub Releases 更新外，小清不联网、不埋点、不上传任何本机信息。
 
-- `folders`：该工具在 `~/Library/Application Support` 和 `~/Library/Caches` 下的文件夹名
-- `roots`：该工具在用户目录下的数据目录（仅统计，不清理）
-- `caches`：可确定自动重建的缓存目录（可清理）
+---
 
-无法确认可重建的路径只应放入 `folders` 或 `roots`，不应放入 `caches`。欢迎提交 Pull Request，请注明路径来源。
-
-## 安全边界
-
-- 扫描只读，不跟随符号链接，不跨卷。
-- 只列出可自动重建的内容，默认全选，一键清理；无法确认安全的内容（对话、作品、模型、依赖）不会列出。
-- 「大文件」例外：文件和安装包需手动选择并确认；项目文件夹仅显示大小。
-- 清理前再次核对文件身份，文件发生变化即跳过。缓存在软件运行时也可清理（软件会自动重建）；大文件正在使用时跳过。
-- 清理后可撤销，将文件恢复到原位置。
-- 清理只移到废纸篓，不做永久删除。
-- 聊天软件数据、凭据目录（`.ssh`、`.aws` 等）、项目文件始终受保护；Xcode 仅清理 DerivedData 构建缓存。
-
-## 反馈
+## 反馈与参与
 
 - [GitHub Issues](https://github.com/chenmozhe008/qingo/issues)
-- 邮件：327529709@qq.com
-
-更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+- 邮件反馈：`327529709@qq.com`（可在小清「设置 → 关于与更新 → 发邮件反馈」一键附带本机诊断信息发送）
+- 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 许可证
 
 [MIT](LICENSE) © 沉默者之二
-
-> 小清原名「Mac 清理管家」，1.1.0 起改名。
