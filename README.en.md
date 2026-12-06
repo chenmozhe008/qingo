@@ -4,9 +4,9 @@
 
 # Qingo (小清)
 
-**A free, open-source, calm Mac disk cleaner**
+**A free, open-source, powerful Mac disk cleaner**
 
-Native SwiftUI design · Clears rebuildable caches safely while protecting your chats, editing projects, and code
+Native SwiftUI design · Deeply cleans app, video-editing, and developer caches while safely protecting chats, projects, and personal data; built-in MCP support for Agent tools
 
 [⬇️ Download Latest Release](https://github.com/chenmozhe008/qingo/releases/latest) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [简体中文](README.md)
 
@@ -21,28 +21,40 @@ Native SwiftUI design · Clears rebuildable caches safely while protecting your 
 
 </div>
 
-> **Language note:** the app interface is currently in Simplified Chinese.
+> **Language note:** the app UI is currently in Simplified Chinese.
 
 ---
 
-## Why Qingo?
+## Why Use Qingo?
 
-- **Free & open source (MIT)**: no subscriptions, no ads, no background bloat. Every cleanup rule is readable in source code.
-- **Safety first**: rebuildable caches are separated from personal data; items move to the Trash with undo support, and chats, editing projects, code repos, and credentials are protected at the code level.
-- **Built for everyday users, creators, and developers**:
-  - **Quick Clean**: clears safe everyday caches in seconds.
-  - **Deep Check**: maps where your space went, including runtime Swap bloat with one-click Mac restart suggestions.
-  - **App Space**: organizes WeChat, Feishu, Jianying/CapCut, DaVinci Resolve, Adobe, and dev/AI apps per app—directly cleaning render/media caches (`CacheClip`, `Render Files`, Adobe Media Cache) while keeping projects and collapsing personal chat histories by default.
-  - **3 Dedicated Tools**: Space Lens, Large Files & Duplicates (Quick Look + live Finder sync), and App Manager.
-  - **Optional MCP Agent Support**: copy the universal MCP config in Settings to let Codex, Claude Code, Antigravity, WorkBuddy, or other MCP agents diagnose disk space or clear safe caches automatically.
+1. **No pricey subscriptions, no risky cracked apps**: Commercial Mac cleaners cost a lot every year, and running cracked apps across your personal files is a security risk. Qingo is **100% free and MIT open source**—every rule is inspectable in code.
+2. **Powerful cleanup with strict safety**: Directly reclaims gigabytes from video-editing render caches, Electron app caches, developer package caches, old Xcode simulators, stale updaters, and runtime Swap bloat—while moving items to the Trash with undo support and hard-protecting chats, editing projects, code repos, and personal data.
+3. **Built for modern Agent workflows**: Clean native SwiftUI interface plus a built-in stdio MCP server (`qingo-mcp`) that connects with **Codex, Claude Code, Antigravity, WorkBuddy**, and other MCP-compatible Agent tools.
+
+---
+
+## Overview
+
+### 1. Quick Clean & Deep Check
+- **Quick Clean** reclaims safe everyday browser and app caches in seconds.
+- **Deep Check** maps your entire disk into intuitive categories, breaks down real free space vs. purgeable vs. runtime Swap, and suggests one-click Mac restart when Swap is bloated after long uptime.
 
 <p align="center">
   <img src="docs/images/deep-check.png" alt="Qingo Deep Check" width="900">
 </p>
 
+### 2. App Space Cleanup (Per-App Organization)
+- **Video Editing**: directly cleans **DaVinci Resolve** (`CacheClip`, `OptimizedMedia`, `ProxyMedia`), **Final Cut Pro** (`Render Files`), **Adobe** (`Common/Media Cache Files`, `Peak Files`, `Team Projects Cache`, After Effects disk cache), and **Jianying / CapCut** caches without touching projects or source footage.
+- **Apps & Developer Tools**: detects dynamic Electron app leaf caches (protecting cookies & local storage), Xcode DeviceSupport & 90-day unused simulators, old Playwright browsers (keeps newest), Homebrew / pnpm / npm / uv / pip / Yarn / Bun / SwiftPM / CocoaPods / Go / Conda / Gradle caches, and >7-day stale app updaters.
+- **Personal Data Protection**: WeChat / WeCom / Feishu chat records stay locked; Codex monthly chat histories are collapsed and unselected by default.
+
 <p align="center">
   <img src="docs/images/app-space.png" alt="Qingo App Space Cleanup" width="900">
 </p>
+
+### 3. Dedicated Tools & Agent Integration
+- **Space Lens**, **Large Files & Duplicates** (Quick Look + live Finder deletion sync), and **App Manager** (full uninstall + leftovers).
+- **Agent Tools (MCP)**: copy the universal MCP config in Settings to let your Agent check disk health, run safe cache auto-clean (toggleable in Settings), or list large items for human review.
 
 ## Download & Build
 
@@ -61,6 +73,8 @@ Requires **macOS 14 Sonoma+** and **Apple Silicon (M1 or newer)**.
   ./script/test.sh
   ```
 
-## License
+## Feedback & License
 
-[MIT](LICENSE) © 沉默者之二 · [Issues](https://github.com/chenmozhe008/qingo/issues)
+- Feedback & bug reports: [GitHub Issues](https://github.com/chenmozhe008/qingo/issues)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- License: [MIT](LICENSE) © 沉默者之二
