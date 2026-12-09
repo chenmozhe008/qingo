@@ -714,6 +714,8 @@ struct SmartCleanHomeView: View {
     let result: ScanResult
     @State private var expandActiveTaskDrawer = false
     @State private var confirmMacRestart = false
+    @State private var quittingGhostIDs: Set<String> = []
+    @State private var ghostQuitNotes: [String: String] = [:]
 
     init(store: ScanStore, result: ScanResult) {
         self.store = store
@@ -1185,23 +1187,49 @@ struct SmartCleanHomeView: View {
 
                     ForEach(ghosts.prefix(2)) { holder in
                         HStack(spacing: 12) {
-                            IconTile(symbol: "app.badge.checkmark", tint: Theme.indigo, size: 28)
+                            IconTile(symbol: holder.canQuitGracefully ? "app.badge.checkmark" : "externaldrive.badge.timemachine", tint: Theme.indigo, size: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("「\(holder.processName)」正锁住 \(ByteFormat.string(holder.bytes)) 已删除临时空间")
                                     .font(.system(size: 13, weight: .semibold))
-                                Text("彻底退出并重开该应用即可立即释放（无需重启电脑）。")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.ink2)
-                            }
-                            Spacer(minLength: 8)
-                            Button("优雅退出") {
-                                _ = RuntimeSpaceDiagnostics.terminateAppGracefully(bundleID: holder.bundleID, pid: holder.pid)
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                                    store.refreshRuntimeSpace(includeGhosts: true)
-                                    store.refreshDisplayVolumes()
+                                if let note = ghostQuitNotes[holder.id] {
+                                    Text(note)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.amber)
+                                } else {
+                                    Text(holder.guidance ?? "彻底退出并重开该应用即可立即释放（无需重启电脑）。")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.ink2)
                                 }
                             }
-                            .buttonStyle(ToolbarButtonStyle(tinted: false))
+                            Spacer(minLength: 8)
+                            if holder.canQuitGracefully {
+                                Button(quittingGhostIDs.contains(holder.id) ? "正在退出…" : "优雅退出") {
+                                    let sent = RuntimeSpaceDiagnostics.terminateAppGracefully(bundleID: holder.bundleID, pid: holder.pid)
+                                    if !sent {
+                                        ghostQuitNotes[holder.id] = "未能自动退出「\(holder.processName)」，请手动按 ⌘Q 彻底退出。"
+                                    } else {
+                                        quittingGhostIDs.insert(holder.id)
+                                        ghostQuitNotes[holder.id] = nil
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                            quittingGhostIDs.remove(holder.id)
+                                            store.refreshRuntimeSpace(includeGhosts: true)
+                                            store.refreshDisplayVolumes()
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                                if store.runtimeSpace?.ghostHolders.contains(where: { $0.id == holder.id }) == true {
+                                                    ghostQuitNotes[holder.id] = "已发送退出请求，若仍未释放请检查「\(holder.processName)」是否有未保存或关闭确认弹窗。"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                                .disabled(quittingGhostIDs.contains(holder.id))
+                            } else if holder.processName.lowercased().contains("diskimages") {
+                                Button("在访达查看") {
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Volumes"))
+                                }
+                                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)

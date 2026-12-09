@@ -3,7 +3,6 @@ import SwiftUI
 
 enum AppInfo {
     static let author = "@沉默者之二"
-    static let feedbackEmail = "327529709@qq.com"
     static let repository = URL(string: "https://github.com/chenmozhe008/qingo")!
     static let issues = URL(string: "https://github.com/chenmozhe008/qingo/issues")!
 
@@ -26,16 +25,6 @@ enum AppInfo {
 
     /// Matches LSMinimumSystemVersion and the arm64-only build.
     static let requirements = "macOS 14 Sonoma 及以上，Apple 芯片（M1 及更新）的 Mac。扫描范围取决于已授予的文件访问权限"
-
-    static func sendFeedback() {
-        let subject = "小清反馈 v\(version)"
-        let body = "\n\n（请在此描述遇到的问题，并附上截图）\n\n\(Diagnostics.report())"
-        var components = URLComponents()
-        components.scheme = "mailto"
-        components.path = feedbackEmail
-        components.queryItems = [URLQueryItem(name: "subject", value: subject), URLQueryItem(name: "body", value: body)]
-        if let url = components.url { NSWorkspace.shared.open(url) }
-    }
 
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
@@ -566,23 +555,14 @@ struct AboutView: View {
                     .foregroundStyle(Theme.ink2)
             }
             HStack(spacing: 10) {
-                Button { AppInfo.sendFeedback() } label: { Label("发反馈邮件", systemImage: "envelope.fill") }
-                    .buttonStyle(ToolbarButtonStyle(prominent: true))
-                let emailCopied = store.copiedText == AppInfo.feedbackEmail
                 Button { NSWorkspace.shared.open(AppInfo.issues) } label: { Label("在 GitHub 提问题", systemImage: "exclamationmark.bubble") }
-                    .buttonStyle(ToolbarButtonStyle())
-                Button { store.copy(AppInfo.feedbackEmail) } label: {
-                    Label(emailCopied ? "已复制邮箱" : AppInfo.feedbackEmail, systemImage: emailCopied ? "checkmark" : "doc.on.doc")
-                        .foregroundStyle(emailCopied ? Theme.green : Theme.ink)
-                }
-                    .buttonStyle(ToolbarButtonStyle())
-                    .help("复制邮箱")
+                    .buttonStyle(ToolbarButtonStyle(prominent: true))
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text("反馈时请尽量包括").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
                 tip("1", "操作步骤，例如扫描的位置、点击的按钮")
                 tip("2", "实际看到的结果，最好附截图（按 ⇧⌘4 可截取区域）")
-                tip("3", "诊断信息（「发反馈邮件」会自动附上，也可在下方复制）")
+                tip("3", "诊断信息（可在下方一键复制）")
                 VStack(alignment: .leading, spacing: 10) {
                     Text("诊断信息仅用于排查问题：版本、系统、Mac 型号、可用空间、最近一次清理移到废纸篓的项目，以及近 3 天的崩溃与无响应记录名称。不包含文件内容，发送前可在此查看全部内容。")
                         .font(.system(size: 13))

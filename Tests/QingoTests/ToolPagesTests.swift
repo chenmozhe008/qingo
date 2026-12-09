@@ -304,6 +304,44 @@ struct ToolPagesTests {
         #expect(!ids.contains("com.example.helper"))
         #expect(ids.contains("com.example.menubar"))
     }
+
+    @Test func hiddenAppStagingFoldersAreSkippedAndRunningChecksBundleURL() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let staged = home.appending(path: "Applications/.dev-install.123456/app.app/Contents")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        (["CFBundleIdentifier": "com.example.shandian", "CFBundleName": "app", "CFBundlePackageType": "APPL"] as NSDictionary)
+            .write(to: staged.appending(path: "Info.plist"), atomically: true)
+
+        let listed = AppUninstaller(policy: SafetyPolicy(home: home)).installedApps()
+        #expect(!listed.contains { $0.bundleID == "com.example.shandian" })
+
+        let mainApp = InstalledApp(id: home.appending(path: "Applications/Shandian.app"), name: "Shandian", bundleID: "com.example.shandian", version: nil)
+        let dupApp = InstalledApp(id: home.appending(path: "Applications/Other/Shandian.app"), name: "Shandian", bundleID: "com.example.shandian", version: nil)
+        #expect(UninstallStore.matchesRunningBundle(app: mainApp, runningBundleURL: home.appending(path: "Applications/Shandian.app")))
+        #expect(!UninstallStore.matchesRunningBundle(app: dupApp, runningBundleURL: home.appending(path: "Applications/Shandian.app")))
+    }
+
+    @Test func orphansExcludeContainersAndLaunchAgentsCategorizeCleanly() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let containerOnly = home.appending(path: "Library/Containers/com.gonevendor.sandboxed")
+        try FileManager.default.createDirectory(at: containerOnly, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 64).write(to: containerOnly.appending(path: "data"))
+
+        let orphans = AppUninstaller(policy: SafetyPolicy(home: home)).orphans(installed: [])
+        #expect(!orphans.contains { $0.id == "com.gonevendor.sandboxed" })
+
+        let plistURL = home.appending(path: "Library/LaunchAgents/test.plist")
+        let orphanedAgent = UserLaunchAgent(url: plistURL, label: "com.gone.helper", program: "/Applications/Gone.app/Contents/MacOS/Gone", orphaned: true)
+        let appAgent = UserLaunchAgent(url: plistURL, label: "com.chenmozhe.agenthub", program: "/Users/test/Applications/AgentHub.app/Contents/MacOS/AgentHub", orphaned: false)
+        let scriptAgent = UserLaunchAgent(url: plistURL, label: "com.chenmozhe.daily-digest", program: "/usr/bin/caffeinate", orphaned: false)
+        let nodeAgent = UserLaunchAgent(url: plistURL, label: "agent-autoloop", program: "/usr/local/bin/node", orphaned: false)
+        #expect(orphanedAgent.category == .orphaned)
+        #expect(appAgent.category == .app)
+        #expect(scriptAgent.category == .script)
+        #expect(nodeAgent.category == .script)
+    }
 }
 
 struct PageSwitchTests {

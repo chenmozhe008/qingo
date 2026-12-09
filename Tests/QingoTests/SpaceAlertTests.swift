@@ -8,6 +8,8 @@ struct SpaceAlertTests {
     private let now = Date()
 
     @Test func warnsOnlyBelowThreshold() {
+        #expect(MainView.lowSpaceBytes == 10_000_000_000)
+        #expect(!SpaceAlert.shouldWarn(free: 10_720_000_000, threshold: MainView.lowSpaceBytes, lastFree: nil, lastDate: nil, now: now))
         #expect(!SpaceAlert.shouldWarn(free: 12 * gb, threshold: 10 * gb, lastFree: nil, lastDate: nil, now: now))
         #expect(SpaceAlert.shouldWarn(free: 8 * gb, threshold: 10 * gb, lastFree: nil, lastDate: nil, now: now))
     }

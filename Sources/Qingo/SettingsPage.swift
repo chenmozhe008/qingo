@@ -217,15 +217,7 @@ struct SettingsPage: View {
                             } label: {
                                 Label("GitHub 提问题", systemImage: "exclamationmark.bubble")
                             }
-                            .buttonStyle(ToolbarButtonStyle(tinted: false))
-
-                            Button {
-                                AppInfo.sendFeedback()
-                            } label: {
-                                Label("发邮件反馈", systemImage: "envelope")
-                            }
                             .buttonStyle(ToolbarButtonStyle(tinted: true))
-                            .help(AppInfo.feedbackEmail)
                         }
                     }
                 }

@@ -150,6 +150,8 @@ final class DevStore: ObservableObject {
     @Published var failureReasons: [URL: String] = [:]
     @Published private(set) var undoable: [TrashedItem] = []
     @Published var message: String?
+    @Published var worktreeReport: GitWorktreeHygiene.Report?
+    @Published var isScanningWorktrees = false
 
     let policy = SafetyPolicy()
     private var scanTask: Task<Void, Never>?
@@ -245,10 +247,9 @@ final class DevStore: ObservableObject {
             && selected == Set(allArtifacts.map(\.id))
     }
 
-    /// Refresh in the background only when no pending choice or cleanup can be disturbed,
-    /// and skip re-scanning when Deep Check already produced a fresh result within 2 minutes.
+    /// Refresh only when no scan result exists yet (never auto-rescan after Deep Check or an earlier scan).
     func discoverIfNeeded() -> UUID? {
-        if let recent = result, Date().timeIntervalSince(recent.scannedAt) < 120 { return nil }
+        guard result == nil else { return nil }
         guard canDiscoverAutomatically,
               FileManager.default.fileExists(atPath: root.path) else { return nil }
         scan()
@@ -293,6 +294,7 @@ final class DevStore: ObservableObject {
         let scanPolicy = policy
         let thisScan = UUID()
         scanID = thisScan
+        refreshWorktrees()
         scanTask = Task.detached(priority: .userInitiated) { [weak self] in
             let output = Result { try DevScanner(policy: scanPolicy).scan(scanRoot, onProgress: { count, folder in
                 Task { @MainActor in
@@ -414,5 +416,71 @@ final class DevStore: ObservableObject {
         }
         result = cachesOnly
         selectAll()
+    }
+
+    // MARK: - Git Worktree Hygiene (4-Tier Fail-Closed)
+
+    func refreshWorktrees() {
+        guard !isScanningWorktrees else { return }
+        isScanningWorktrees = true
+        let scanRoot = root
+        let home = policy.home
+        Task.detached(priority: .utility) { [weak self] in
+            let hygiene = GitWorktreeHygiene(home: home)
+            let roots = hygiene.defaultRoots(codeRoot: scanRoot)
+            let report = hygiene.scan(roots: roots)
+            await MainActor.run {
+                guard let self else { return }
+                self.worktreeReport = report
+                self.isScanningWorktrees = false
+            }
+        }
+    }
+
+    func trashWorktree(_ entry: GitWorktreeHygiene.Entry) {
+        guard entry.tier == .safeAuto, !isCleaning else { return }
+        isCleaning = true
+        message = nil
+        let home = policy.home
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let hygiene = GitWorktreeHygiene(home: home)
+            let outcome = Result { try hygiene.trashSafeWorktree(entry) }
+            await MainActor.run {
+                guard let self else { return }
+                self.isCleaning = false
+                switch outcome {
+                case .success(let freed):
+                    CleanupLog.record("清理 Git Worktree · \(entry.name)", moved: [(entry.id, freed)], failedCount: 0)
+                    self.message = "已将已合入的 Worktree「\(entry.name)」（约 \(ByteFormat.string(freed))）移到废纸篓并清理 Git 记录。"
+                    self.refreshWorktrees()
+                case .failure:
+                    self.message = "「\(entry.name)」当前处于受保护状态或有活跃进程占用，已取消清理。"
+                    self.refreshWorktrees()
+                }
+            }
+        }
+    }
+
+    func slimWorktree(_ entry: GitWorktreeHygiene.Entry) {
+        guard entry.tier == .slimmable || entry.tier == .safeAuto, !entry.slimCaches.isEmpty, !isCleaning else { return }
+        isCleaning = true
+        message = nil
+        let home = policy.home
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let hygiene = GitWorktreeHygiene(home: home)
+            let outcome = hygiene.slimWorktreeCaches(entry)
+            await MainActor.run {
+                guard let self else { return }
+                self.isCleaning = false
+                let freed = outcome.moved.reduce(Int64(0)) { $0 + $1.bytes }
+                if !outcome.moved.isEmpty {
+                    CleanupLog.record("瘦身 Worktree 缓存 · \(entry.name)", moved: outcome.moved, failedCount: outcome.failed)
+                    self.message = "已为「\(entry.name)」瘦身 \(outcome.moved.count) 处未跟踪构建缓存（释放约 \(ByteFormat.string(freed))），代码与提交完整保留。"
+                } else {
+                    self.message = "未移动「\(entry.name)」的缓存目录（可能已被清理或包含 Git 跟踪文件）。"
+                }
+                self.refreshWorktrees()
+            }
+        }
     }
 }

@@ -315,6 +315,54 @@ enum AutoCleanCLI {
                     totalFreed += outcome.movedBytes
                 }
             }
+
+            // 3b. AI coding finished/idle worktree hygiene (4-tier fail-closed, reversible via Trash)
+            let wtHygiene = GitWorktreeHygiene(home: canonicalHome)
+            let wtRoots = wtHygiene.defaultRoots(codeRoot: canonicalHome.appending(path: "Coding"))
+            let wtReport = wtHygiene.scan(roots: wtRoots)
+            for entry in wtReport.entries where entry.tier == .safeAuto || entry.tier == .slimmable {
+                guard entry.reclaimableBytes > 0 else { continue }
+                if dryRun {
+                    items.append(CleanedItem(
+                        name: entry.tier == .safeAuto ? "AI 编程已完成副本 · \(entry.name)" : "AI 编程闲置缓存 · \(entry.name)",
+                        path: entry.id.path,
+                        kind: "deep_safe",
+                        bytes: entry.reclaimableBytes,
+                        status: "dry_run",
+                        note: "将移至废纸篓（可恢复）"
+                    ))
+                    totalFreed += entry.reclaimableBytes
+                } else if entry.tier == .safeAuto {
+                    if let freed = try? wtHygiene.trashSafeWorktree(entry), freed > 0 {
+                        logMoved.append((entry.id, freed))
+                        totalFreed += freed
+                        items.append(CleanedItem(
+                            name: "AI 编程已完成副本 · \(entry.name)",
+                            path: entry.id.path,
+                            kind: "deep_safe",
+                            bytes: freed,
+                            status: "cleaned",
+                            note: "已移至废纸篓（可恢复）"
+                        ))
+                    }
+                } else {
+                    let outcome = wtHygiene.slimWorktreeCaches(entry)
+                    let freed = outcome.moved.reduce(Int64(0)) { $0 + $1.bytes }
+                    failedCount += outcome.failed
+                    if freed > 0 {
+                        logMoved.append(contentsOf: outcome.moved)
+                        totalFreed += freed
+                    }
+                    items.append(CleanedItem(
+                        name: "AI 编程闲置缓存 · \(entry.name)",
+                        path: entry.id.path,
+                        kind: "deep_safe",
+                        bytes: freed,
+                        status: freed > 0 ? "cleaned" : "skipped",
+                        note: freed > 0 ? "已移至废纸篓（保留代码）" : "未移动"
+                    ))
+                }
+            }
         }
 
         // 4. Run safe official CLI package cache pruners in deep mode (e.g. brew, pnpm, uv, QuickLook).

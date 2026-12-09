@@ -971,7 +971,8 @@ struct MainView: View {
     }
 
     /// Below this much free space the dial and the backdrop turn warm. Ratios mislead on big disks.
-    nonisolated static let lowSpaceBytes: Int64 = 10 * 1_073_741_824
+    /// Decimal 10 GB matches ByteCountFormatter (.file) so "10.7 GB" never shows a low-space warning.
+    nonisolated static let lowSpaceBytes: Int64 = 10_000_000_000
 
     // MARK: Overview
 

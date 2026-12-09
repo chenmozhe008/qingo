@@ -839,6 +839,11 @@ struct DevProjectsView: View {
             }
         }
         .sheet(isPresented: $store.showConfirm) { confirmSheet }
+        .onAppear {
+            if store.worktreeReport == nil && !store.isScanningWorktrees {
+                store.refreshWorktrees()
+            }
+        }
     }
 
     /// Same shape as the main scan: a turning ring with the count, where it is, progress, and projects as they turn up.
@@ -1011,6 +1016,9 @@ struct DevProjectsView: View {
                 .padding(.bottom, 4)
                 ToolResultBanner(report: store.report, message: store.message, canUndo: !store.undoable.isEmpty,
                                  undo: store.undo, close: { store.report = nil; store.message = nil })
+                if let wtReport = store.worktreeReport, !wtReport.entries.isEmpty {
+                    worktreeSection(wtReport)
+                }
                 ForEach(result.projects) { project in projectCard(project) }
             }
             .padding(.horizontal, 26)
@@ -1035,6 +1043,94 @@ struct DevProjectsView: View {
         }
         return order.map { ArtifactGroup(id: project.id.path + "|" + $0, items: buckets[$0]!) }
             .sorted { ScanStore.sum($0.items) > ScanStore.sum($1.items) }
+    }
+
+    private func worktreeSection(_ report: GitWorktreeHygiene.Report) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                IconTile(symbol: "arrow.triangle.branch", tint: Theme.violet, size: 32)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AI 编程临时工作副本（\(report.entries.count) 个）")
+                        .font(.system(size: 14.5, weight: .semibold))
+                    Text("Claude Code / Codex 等工具留下的临时副本；已合入或闲置的缓存可放心移到废纸篓，使用中的会自动保护。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if report.reclaimableBytes > 0 {
+                    Text("可释放 \(ByteFormat.string(report.reclaimableBytes))")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(Theme.blue)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            ForEach(report.entries) { entry in
+                let tierTint: Color = switch entry.tier {
+                case .safeAuto: Theme.green
+                case .slimmable: Theme.blue
+                case .reviewNeeded: Theme.amber
+                case .protected: Theme.ink3
+                }
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(entry.name)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .lineLimit(1)
+                            Text(entry.tier.badge)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(tierTint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(tierTint.opacity(0.12)))
+                            if let branch = entry.branch {
+                                Text(branch)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Theme.ink3)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Text(entry.reason)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.ink2)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(ByteFormat.string(entry.reclaimableBytes > 0 ? entry.reclaimableBytes : entry.totalBytes))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(entry.reclaimableBytes > 0 ? tierTint : Theme.ink3)
+                        .monospacedDigit()
+                    if entry.tier == .safeAuto {
+                        Button("移到废纸篓") {
+                            store.trashWorktree(entry)
+                        }
+                        .buttonStyle(ToolbarButtonStyle(tinted: true))
+                        .disabled(store.isCleaning)
+                    } else if entry.tier == .slimmable {
+                        Button("瘦身缓存") {
+                            store.slimWorktree(entry)
+                        }
+                        .buttonStyle(ToolbarButtonStyle(tinted: true))
+                        .disabled(store.isCleaning)
+                    }
+                    Button("在访达中显示", systemImage: "folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([entry.id])
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.ink3)
+                    .help(ToolText.short(entry.id))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+        }
+        .glass()
     }
 
     private func projectCard(_ project: DevProject) -> some View {

@@ -23,6 +23,17 @@ struct RuntimeSpaceDiagnostics: Sendable {
         let pid: pid_t
         let bytes: Int64
         let fileCount: Int
+        let canQuitGracefully: Bool
+        let guidance: String?
+    }
+
+    struct ResolvedProcess: Sendable {
+        let groupKey: String
+        let displayName: String
+        let bundleID: String?
+        let pid: pid_t
+        let canQuitGracefully: Bool
+        let guidance: String?
     }
 
     struct Snapshot: Equatable, Sendable {
@@ -202,25 +213,153 @@ struct RuntimeSpaceDiagnostics: Sendable {
         _ = group.wait(timeout: .now() + 1)
 
         let text = String(decoding: box.get(), as: UTF8.self)
-        return parseLsofGhostOutput(text)
+        let runningApps = NSWorkspace.shared.runningApplications
+        return parseLsofGhostOutput(text) { pid, cmd in
+            resolveLiveProcess(pid: pid, command: cmd, runningApps: runningApps)
+        }
     }
 
-    /// Parses `lsof +L1 -F pcns` output and aggregates unlinked open files by process.
-    static func parseLsofGhostOutput(_ text: String, minBytes: Int64 = ghostMinBytes) -> [GhostFileHolder] {
+    /// Extracts the outermost `.app` bundle URL from an executable path (so nested Helpers resolve to their host app).
+    static func outermostAppURL(fromExecutablePath path: String) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
+        let components = (path as NSString).pathComponents
+        guard let appIndex = components.firstIndex(where: { $0.hasSuffix(".app") && $0.count > 4 }) else {
+            return nil
+        }
+        let appPath = NSString.path(withComponents: Array(components.prefix(appIndex + 1)))
+        if appPath.hasPrefix("/System/Library/") || appPath.hasPrefix("/usr/") || appPath.hasPrefix("/sbin/") {
+            return nil
+        }
+        return URL(fileURLWithPath: appPath)
+    }
+
+    /// Resolves a raw `lsof` process (including Chromium/Electron helpers or background daemons) to its host GUI app if any.
+    static func resolveLiveProcess(pid: pid_t, command: String, runningApps: [NSRunningApplication]) -> ResolvedProcess {
+        if pid > 0, let direct = runningApps.first(where: { $0.processIdentifier == pid && !$0.isTerminated }) {
+            if direct.activationPolicy == .regular {
+                let name = direct.localizedName ?? command
+                return ResolvedProcess(
+                    groupKey: direct.bundleIdentifier ?? "pid-\(pid)",
+                    displayName: name,
+                    bundleID: direct.bundleIdentifier,
+                    pid: pid,
+                    canQuitGracefully: true,
+                    guidance: nil
+                )
+            }
+        }
+
+        // Walk parent PIDs up to a regular foreground host app (handles forked helpers and sub-processes).
+        var cursor = pid
+        for _ in 0..<8 {
+            guard cursor > 1 else { break }
+            var bsd = proc_bsdinfo()
+            let expected = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(cursor, PROC_PIDTBSDINFO, 0, &bsd, expected) == expected else { break }
+            let ppid = pid_t(bsd.pbi_ppid)
+            guard ppid > 1, ppid != cursor else { break }
+            if let parentApp = runningApps.first(where: { $0.processIdentifier == ppid && !$0.isTerminated && $0.activationPolicy == .regular }) {
+                let name = parentApp.localizedName ?? command
+                return ResolvedProcess(
+                    groupKey: parentApp.bundleIdentifier ?? "pid-\(parentApp.processIdentifier)",
+                    displayName: name,
+                    bundleID: parentApp.bundleIdentifier,
+                    pid: parentApp.processIdentifier,
+                    canQuitGracefully: true,
+                    guidance: nil
+                )
+            }
+            cursor = ppid
+        }
+
+        // Inspect executable path to map nested Helper.app processes back to the outermost host .app bundle.
+        if pid > 0 {
+            var pathBuf = [CChar](repeating: 0, count: 4096)
+            let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+            if len > 0 {
+                let execPath = String(decoding: pathBuf.prefix(Int(len)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                if let outerAppURL = outermostAppURL(fromExecutablePath: execPath) {
+                    let bundle = Bundle(url: outerAppURL)
+                    let bid = bundle?.bundleIdentifier
+                    let hostApp = bid.flatMap { id in
+                        runningApps.first(where: { $0.bundleIdentifier == id && !$0.isTerminated && $0.activationPolicy == .regular })
+                            ?? runningApps.first(where: { $0.bundleIdentifier == id && !$0.isTerminated })
+                    }
+                    if let hostApp {
+                        let name = hostApp.localizedName
+                            ?? FileManager.default.displayName(atPath: outerAppURL.path).replacingOccurrences(of: ".app", with: "")
+                        return ResolvedProcess(
+                            groupKey: bid ?? "pid-\(hostApp.processIdentifier)",
+                            displayName: name,
+                            bundleID: bid,
+                            pid: hostApp.processIdentifier,
+                            canQuitGracefully: true,
+                            guidance: nil
+                        )
+                    }
+                }
+            }
+        }
+
+        if let direct = runningApps.first(where: { $0.processIdentifier == pid && !$0.isTerminated }) {
+            let name = direct.localizedName ?? command
+            return ResolvedProcess(
+                groupKey: direct.bundleIdentifier ?? "pid-\(pid)",
+                displayName: name,
+                bundleID: direct.bundleIdentifier,
+                pid: pid,
+                canQuitGracefully: true,
+                guidance: nil
+            )
+        }
+
+        if let exact = runningApps.first(where: {
+            !$0.isTerminated && ($0.localizedName?.caseInsensitiveCompare(command) == .orderedSame)
+        }) {
+            return ResolvedProcess(
+                groupKey: exact.bundleIdentifier ?? "pid-\(exact.processIdentifier)",
+                displayName: exact.localizedName ?? command,
+                bundleID: exact.bundleIdentifier,
+                pid: exact.processIdentifier,
+                canQuitGracefully: true,
+                guidance: nil
+            )
+        }
+
+        let lower = command.lowercased()
+        let guidance = lower.contains("diskimages")
+            ? "请在访达边栏推出已挂载的 DMG 磁盘映像，或等待安装镜像校验完成后自动释放。"
+            : "该进程为系统或后台服务，结束对应任务或重启 Mac 后会自动释放。"
+        return ResolvedProcess(
+            groupKey: "\(lower)-\(pid)",
+            displayName: command,
+            bundleID: nil,
+            pid: pid,
+            canQuitGracefully: false,
+            guidance: guidance
+        )
+    }
+
+    /// Parses `lsof +L1 -F pcns` output and aggregates unlinked open files by process (or resolved host app).
+    static func parseLsofGhostOutput(
+        _ text: String,
+        minBytes: Int64 = ghostMinBytes,
+        resolver: ((pid_t, String) -> ResolvedProcess)? = nil
+    ) -> [GhostFileHolder] {
         var currentPID: pid_t = 0
         var currentCmd = ""
         var currentSize: Int64 = 0
-        var perProcess: [String: (pid: pid_t, bytes: Int64, count: Int)] = [:]
+        var perPID: [pid_t: (cmd: String, bytes: Int64, count: Int)] = [:]
 
         func flushFileIfNeeded() {
             guard currentPID > 0, !currentCmd.isEmpty, currentSize > 0 else {
                 currentSize = 0
                 return
             }
-            var entry = perProcess[currentCmd] ?? (currentPID, 0, 0)
+            var entry = perPID[currentPID] ?? (currentCmd, 0, 0)
             entry.bytes += currentSize
             entry.count += 1
-            perProcess[currentCmd] = entry
+            perPID[currentPID] = entry
             currentSize = 0
         }
 
@@ -248,7 +387,7 @@ struct RuntimeSpaceDiagnostics: Sendable {
         }
         flushFileIfNeeded()
 
-        let runningByName = Dictionary(
+        lazy var runningByName: [String: String] = Dictionary(
             NSWorkspace.shared.runningApplications.compactMap { app -> (String, String)? in
                 guard let name = app.localizedName, let bid = app.bundleIdentifier else { return nil }
                 return (name.lowercased(), bid)
@@ -256,16 +395,43 @@ struct RuntimeSpaceDiagnostics: Sendable {
             uniquingKeysWith: { first, _ in first }
         )
 
-        return perProcess.compactMap { name, info in
-            guard info.bytes >= minBytes else { return nil }
-            let bid = runningByName[name.lowercased()]
+        var grouped: [String: (resolved: ResolvedProcess, bytes: Int64, count: Int)] = [:]
+        for (pid, record) in perPID {
+            let resolved: ResolvedProcess
+            if let resolver {
+                resolved = resolver(pid, record.cmd)
+            } else {
+                let bid = runningByName[record.cmd.lowercased()]
+                resolved = ResolvedProcess(
+                    groupKey: bid ?? record.cmd.lowercased(),
+                    displayName: record.cmd,
+                    bundleID: bid,
+                    pid: pid,
+                    canQuitGracefully: bid != nil,
+                    guidance: nil
+                )
+            }
+            if var existing = grouped[resolved.groupKey] {
+                existing.bytes += record.bytes
+                existing.count += record.count
+                grouped[resolved.groupKey] = existing
+            } else {
+                grouped[resolved.groupKey] = (resolved, record.bytes, record.count)
+            }
+        }
+
+        return grouped.values.compactMap { entry in
+            guard entry.bytes >= minBytes else { return nil }
+            let resolved = entry.resolved
             return GhostFileHolder(
-                id: bid ?? "\(name)-\(info.pid)",
-                processName: name,
-                bundleID: bid,
-                pid: info.pid,
-                bytes: info.bytes,
-                fileCount: info.count
+                id: resolved.bundleID ?? "\(resolved.displayName)-\(resolved.pid)",
+                processName: resolved.displayName,
+                bundleID: resolved.bundleID,
+                pid: resolved.pid,
+                bytes: entry.bytes,
+                fileCount: entry.count,
+                canQuitGracefully: resolved.canQuitGracefully,
+                guidance: resolved.guidance
             )
         }
         .sorted { $0.bytes > $1.bytes }
@@ -294,11 +460,14 @@ struct RuntimeSpaceDiagnostics: Sendable {
     static func terminateAppGracefully(bundleID: String?, pid: pid_t) -> Bool {
         if let bundleID {
             let matches = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            if !matches.isEmpty {
-                return matches.allSatisfy { $0.terminate() }
+                .filter { !$0.isTerminated }
+            let regular = matches.filter { $0.activationPolicy == .regular }
+            let targets = regular.isEmpty ? matches : regular
+            if !targets.isEmpty {
+                return targets.allSatisfy { $0.terminate() }
             }
         }
-        if pid > 0, let app = NSRunningApplication(processIdentifier: pid) {
+        if pid > 0, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
             return app.terminate()
         }
         return false

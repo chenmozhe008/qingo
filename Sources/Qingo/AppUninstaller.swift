@@ -233,13 +233,13 @@ struct AppUninstaller: Sendable {
         let roots = [URL(fileURLWithPath: "/Applications"), policy.home.appending(path: "Applications")]
         var apps: [InstalledApp] = []
         for root in roots {
-            for child in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            for child in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] {
                 if child.pathExtension == "app" {
                     if let app = single(child) { apps.append(app) }
                 } else if (try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map({ $0.isDirectory == true && $0.isSymbolicLink != true }) == true {
                     // A folder of apps (/Applications/DaVinci Resolve: the editor, its uninstaller, utilities) is one
                     // product: listed once, removed as a whole folder.
-                    let bundles = ((try? FileManager.default.contentsOfDirectory(at: child, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "app" }
+                    let bundles = ((try? FileManager.default.contentsOfDirectory(at: child, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []).filter { $0.pathExtension == "app" }
                     if bundles.count == 1, let app = single(bundles[0]) {
                         apps.append(app)
                     } else if let suite = suite(child, bundles: bundles) {
@@ -465,7 +465,7 @@ struct AppUninstaller: Sendable {
         let toolIDs = Set(CreativeApp.allCases.filter(\.isInstalled).flatMap { $0.apps + $0.folders }.map { $0.lowercased() })
         let folders: [(String, String)] = [("Application Support", ""), ("Caches", ""), ("Preferences", ".plist"),
                                            ("Saved Application State", ".savedState"), ("HTTPStorages", ""), ("WebKit", ""),
-                                           ("Logs", ""), ("Containers", "")]
+                                           ("Logs", "")]
         var byID: [String: [(URL, TraceKind)]] = [:]
         for (folder, suffix) in folders {
             let directory = library.appending(path: folder)
@@ -475,14 +475,13 @@ struct AppUninstaller: Sendable {
                     guard name.hasSuffix(suffix) else { continue }
                     id = String(name.dropLast(suffix.count))
                 }
-                if folder == "Containers", !SandboxCaches.isEligibleContainerName(id) { continue }
                 if folder == "HTTPStorages", id.hasSuffix(".binarycookies") { id = String(id.dropLast(".binarycookies".count)) }
                 guard Self.looksLikeBundleID(id), !vendors.contains(Self.vendor(id)), !toolIDs.contains(id.lowercased()),
                       !Self.sdkVendors.contains(Self.vendor(id)) else { continue }
                 let url = directory.appending(path: name)
-                guard CreativeApp.dataOwner(url, home: policy.home) == nil else { continue }
+                guard isAllowedTrace(url), CreativeApp.dataOwner(url, home: policy.home) == nil else { continue }
                 let kind: TraceKind = folder == "Caches" ? .caches : folder == "Logs" ? .logs : folder == "HTTPStorages" || folder == "WebKit" ? .web
-                    : (folder == "Application Support" || folder == "Containers") ? .support : .preferences
+                    : folder == "Application Support" ? .support : .preferences
                 byID[id, default: []].append((url, kind))
             }
         }
@@ -557,11 +556,43 @@ struct AppUninstaller: Sendable {
 }
 
 struct UserLaunchAgent: Identifiable, Sendable {
+    enum Category: String, CaseIterable, Identifiable, Sendable {
+        case orphaned = "异常残留"
+        case app = "第三方应用"
+        case script = "本机脚本与自动化"
+        var id: Self { self }
+    }
+
     let url: URL
     let label: String
     let program: String?
     let orphaned: Bool
     var id: URL { url }
+
+    var category: Category {
+        if orphaned { return .orphaned }
+        if let program {
+            let lower = program.lowercased()
+            let scriptBins = [
+                "/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/caffeinate",
+                "/usr/bin/env", "/usr/bin/python", "/usr/local/bin/node",
+                "/opt/homebrew/bin/node", "/opt/homebrew/bin/python",
+            ]
+            if scriptBins.contains(where: { lower == $0 || lower.hasPrefix($0) })
+                || lower.hasSuffix(".sh") || lower.hasSuffix(".py") || lower.hasSuffix(".js")
+                || lower.contains("/.npm-global/") || lower.contains("/.local/bin/") {
+                return .script
+            }
+            if lower.contains(".app/") {
+                return .app
+            }
+        }
+        let lowerLabel = label.lowercased()
+        if lowerLabel.contains("autoloop") || lowerLabel.contains("cron") || lowerLabel.contains("script") {
+            return .script
+        }
+        return .app
+    }
 }
 
 /// State of the "卸载应用" page.
@@ -659,7 +690,25 @@ final class UninstallStore: ObservableObject {
     }
 
     func isRunning(_ app: InstalledApp) -> Bool {
+        app.bundleIDs.contains { bundleID in
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains { running in
+                Self.matchesRunningBundle(app: app, runningBundleURL: running.bundleURL)
+            }
+        }
+    }
+
+    func isAnyBundleIDRunning(_ app: InstalledApp) -> Bool {
         app.bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+    }
+
+    nonisolated static func matchesRunningBundle(app: InstalledApp, runningBundleURL: URL?) -> Bool {
+        guard let runningBundleURL else { return true }
+        let appPath = CanonicalPath.url(app.id).path
+        let runningPath = CanonicalPath.url(runningBundleURL).path
+        if app.mainApp != nil {
+            return runningPath == appPath || runningPath.hasPrefix(appPath + "/")
+        }
+        return runningPath == appPath
     }
 
     /// First visit: list apps right away, then fill in sizes, last-used dates and leftovers in the background.
@@ -880,7 +929,10 @@ final class UninstallStore: ObservableObject {
     }
 
     private func pickDefaults(for app: InstalledApp) {
-        picked = Set((traces[app.id] ?? []).filter(AppUninstaller.pickedByDefault).map(\.id))
+        let siblingRunning = !isRunning(app) && isAnyBundleIDRunning(app)
+        picked = Set((traces[app.id] ?? []).filter { trace in
+            siblingRunning ? trace.kind == .app : AppUninstaller.pickedByDefault(trace)
+        }.map(\.id))
     }
 
     /// Picks or unpicks a set of leftovers at once (the merged "相关文件" row).
@@ -969,7 +1021,7 @@ final class UninstallStore: ObservableObject {
         guard !isWorking else { return }
         let cacheTraces = (traces[app.id] ?? []).filter { $0.kind == .caches }
         guard !cacheTraces.isEmpty else { return }
-        guard !isRunning(app) else {
+        guard !isRunning(app), !isAnyBundleIDRunning(app) else {
             message = "\(app.name) 正在运行，请先退出再清理缓存"
             return
         }

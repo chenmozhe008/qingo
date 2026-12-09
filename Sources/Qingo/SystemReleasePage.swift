@@ -6,10 +6,21 @@ import SwiftUI
 /// 2) Uninstalled App Leftovers + Login/Background LaunchAgents
 /// 3) macOS Local Snapshots + DNS/Icon Repair + Deep Hidden System Space Check
 struct AppsAndSystemPage: View {
+    enum LaunchAgentFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case orphaned = "异常残留"
+        case app = "第三方应用"
+        case script = "本机脚本"
+        var id: Self { self }
+    }
+
     @ObservedObject var store: ScanStore
     @ObservedObject private var uninstaller: UninstallStore
     @ObservedObject private var storageTools: StorageToolsStore
     @ObservedObject private var reconciler: ReconcilerStore
+    @State private var launchAgentFilter: LaunchAgentFilter = .all
+    @State private var launchAgentSearch = ""
+    @State private var showScriptAgents = false
 
     init(store: ScanStore) {
         self.store = store
@@ -296,65 +307,8 @@ struct AppsAndSystemPage: View {
                     }
                     .appleGroupedCard(radius: 14)
 
-                    // Section 2: LaunchAgents
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            IconTile(symbol: "gearshape.2.fill", tint: Theme.indigo, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("开机自启与后台服务").font(.system(size: 15, weight: .bold))
-                                Text("移除前会尝试通知系统停用，再将配置文件移到废纸篓，随时可恢复。")
-                                    .font(.system(size: 12)).foregroundStyle(Theme.ink2)
-                            }
-                            Spacer()
-                        }
-                        .padding(16)
-
-                        InsetHairlineDivider(leading: 16)
-
-                        if uninstaller.launchAgents.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.green)
-                                Text("当前没有第三方后台自启服务").font(.system(size: 13)).foregroundStyle(Theme.ink2)
-                            }
-                            .padding(16)
-                        } else {
-                            ForEach(Array(uninstaller.launchAgents.enumerated()), id: \.element.id) { idx, agent in
-                                if idx > 0 { InsetHairlineDivider(leading: 54) }
-                                HStack(spacing: 12) {
-                                    IconTile(symbol: agent.orphaned ? "exclamationmark.triangle.fill" : "bolt.fill",
-                                             tint: agent.orphaned ? Theme.amber : Theme.indigo, size: 28)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(agent.label).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
-                                        HStack(spacing: 8) {
-                                            if agent.orphaned {
-                                                ToolTag(text: "原应用已卸载", tint: Theme.amber)
-                                            }
-                                            Text(agent.program ?? ToolText.short(agent.url))
-                                                .font(.system(size: 11.5, design: .monospaced))
-                                                .foregroundStyle(Theme.ink3)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                        }
-                                    }
-                                    Spacer(minLength: 10)
-                                    Button("在访达中显示", systemImage: "folder") {
-                                        NSWorkspace.shared.activateFileViewerSelecting([agent.url])
-                                    }
-                                    .labelStyle(.iconOnly)
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(Theme.ink2)
-                                    Button("移到废纸篓…") {
-                                        uninstaller.pendingLaunchAgent = agent
-                                    }
-                                    .buttonStyle(ToolbarButtonStyle(tinted: agent.orphaned))
-                                    .disabled(uninstaller.isWorking || uninstaller.removingLaunchAgentID != nil)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                            }
-                        }
-                    }
-                    .appleGroupedCard(radius: 14)
+                    // Section 2: LaunchAgents (Grouped & Collapsible)
+                    launchAgentsCard
                 }
                 .padding(.horizontal, 30)
                 .padding(.top, 6)
@@ -382,6 +336,274 @@ struct AppsAndSystemPage: View {
                 onCancel: { uninstaller.showConfirm = false }
             )
         }
+    }
+
+    private var filteredLaunchAgents: [UserLaunchAgent] {
+        let query = launchAgentSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return uninstaller.launchAgents.filter { agent in
+            let matchesFilter: Bool = switch launchAgentFilter {
+            case .all: true
+            case .orphaned: agent.category == .orphaned
+            case .app: agent.category == .app
+            case .script: agent.category == .script
+            }
+            guard matchesFilter else { return false }
+            if query.isEmpty { return true }
+            return agent.label.lowercased().contains(query)
+                || (agent.program?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    private var launchAgentsCard: some View {
+        let all = uninstaller.launchAgents
+        let orphanedAll = all.filter { $0.category == .orphaned }
+        let appAll = all.filter { $0.category == .app }
+        let scriptAll = all.filter { $0.category == .script }
+
+        let shown = filteredLaunchAgents
+        let orphanedShown = shown.filter { $0.category == .orphaned }
+        let appShown = shown.filter { $0.category == .app }
+        let scriptShown = shown.filter { $0.category == .script }
+        let isSearching = !launchAgentSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "gearshape.2.fill", tint: Theme.indigo, size: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text("开机自启与后台服务").font(.system(size: 15, weight: .bold))
+                            if !all.isEmpty {
+                                Text("共 \(all.count) 项")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Theme.ink3)
+                                    .monospacedDigit()
+                            }
+                        }
+                        Text("已自动区分「异常残留」「第三方应用」与「本机脚本」，移除前会先停用再移到废纸篓。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    Spacer()
+                }
+
+                if !all.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(LaunchAgentFilter.allCases) { filter in
+                            let count: Int = switch filter {
+                            case .all: all.count
+                            case .orphaned: orphanedAll.count
+                            case .app: appAll.count
+                            case .script: scriptAll.count
+                            }
+                            let active = launchAgentFilter == filter
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    launchAgentFilter = filter
+                                    if filter == .script { showScriptAgents = true }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(filter.rawValue)
+                                    if count > 0 {
+                                        Text("\(count)")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .monospacedDigit()
+                                            .opacity(active ? 0.9 : 0.7)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? .white : (filter == .orphaned && count > 0 ? Theme.amber : Theme.ink2))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule().fill(active ? (filter == .orphaned ? Theme.amber : Theme.blue) : Theme.fill(0.06))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 8)
+                        if all.count > 6 {
+                            HStack(spacing: 5) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.ink3)
+                                TextField("筛选服务名或路径…", text: $launchAgentSearch)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12))
+                                    .frame(width: 150)
+                                if !launchAgentSearch.isEmpty {
+                                    Button { launchAgentSearch = "" } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Theme.ink3)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.fill(0.06)))
+                        }
+                    }
+                }
+            }
+            .padding(16)
+
+            InsetHairlineDivider(leading: 16)
+
+            if all.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.green)
+                    Text("当前没有第三方后台自启服务").font(.system(size: 13)).foregroundStyle(Theme.ink2)
+                }
+                .padding(16)
+            } else if shown.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: launchAgentFilter == .orphaned ? "checkmark.seal.fill" : "magnifyingglass")
+                        .foregroundStyle(launchAgentFilter == .orphaned ? Theme.green : Theme.ink3)
+                    Text(launchAgentFilter == .orphaned ? "没有发现原应用已卸载的异常后台项" : "没有匹配的后台服务")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.ink2)
+                }
+                .padding(16)
+            } else {
+                // 1) Orphaned (highest priority)
+                if !orphanedShown.isEmpty {
+                    launchAgentGroupHeader(title: "异常残留（原应用已卸载）", count: orphanedShown.count, tint: Theme.amber)
+                    ForEach(Array(orphanedShown.enumerated()), id: \.element.id) { idx, agent in
+                        if idx > 0 { InsetHairlineDivider(leading: 54) }
+                        launchAgentRow(agent, prominentAction: true)
+                    }
+                }
+
+                // 2) Third-party App LaunchAgents
+                if !appShown.isEmpty {
+                    if !orphanedShown.isEmpty { InsetHairlineDivider(leading: 16) }
+                    launchAgentGroupHeader(title: "第三方应用自启", count: appShown.count, tint: Theme.indigo)
+                    ForEach(Array(appShown.enumerated()), id: \.element.id) { idx, agent in
+                        if idx > 0 { InsetHairlineDivider(leading: 54) }
+                        launchAgentRow(agent, prominentAction: false)
+                    }
+                }
+
+                // 3) Personal Scripts & Automation (collapsed by default to avoid noise & accidental deletion)
+                if !scriptShown.isEmpty {
+                    if !orphanedShown.isEmpty || !appShown.isEmpty { InsetHairlineDivider(leading: 16) }
+                    let expanded = showScriptAgents || launchAgentFilter == .script || isSearching
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showScriptAgents.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Theme.ink3)
+                                .frame(width: 12)
+                            Text("本机脚本与自动化任务")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.ink2)
+                            Text("\(scriptShown.count) 项")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Theme.ink3)
+                                .monospacedDigit()
+                            Spacer()
+                            Text(expanded ? "收起" : "默认折叠防误删 · 点击展开")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.ink3)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .background(Theme.fill(0.03))
+
+                    if expanded {
+                        ForEach(Array(scriptShown.enumerated()), id: \.element.id) { idx, agent in
+                            if idx > 0 { InsetHairlineDivider(leading: 54) }
+                            launchAgentRow(agent, prominentAction: false)
+                        }
+                    }
+                }
+            }
+        }
+        .appleGroupedCard(radius: 14)
+    }
+
+    private func launchAgentGroupHeader(title: String, count: Int, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(tint).frame(width: 6, height: 6)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.ink2)
+            Text("\(count) 项")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.ink3)
+                .monospacedDigit()
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Theme.fill(0.03))
+    }
+
+    private func launchAgentRow(_ agent: UserLaunchAgent, prominentAction: Bool) -> some View {
+        let iconName: String = switch agent.category {
+        case .orphaned: "exclamationmark.triangle.fill"
+        case .app: "app.badge.checkmark"
+        case .script: "terminal.fill"
+        }
+        let iconTint: Color = switch agent.category {
+        case .orphaned: Theme.amber
+        case .app: Theme.indigo
+        case .script: Theme.ink3
+        }
+        return HStack(spacing: 12) {
+            IconTile(symbol: iconName, tint: iconTint, size: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(agent.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    if agent.orphaned {
+                        ToolTag(text: "原应用已卸载", tint: Theme.amber)
+                    }
+                }
+                Text(agent.program ?? ToolText.short(agent.url))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 10)
+            Button("在访达中显示", systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([agent.url])
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.ink3)
+            .help("在访达中显示 plist 配置文件")
+            if prominentAction {
+                Button("移到废纸篓…") {
+                    uninstaller.pendingLaunchAgent = agent
+                }
+                .buttonStyle(ToolbarButtonStyle(tinted: true))
+                .disabled(uninstaller.isWorking || uninstaller.removingLaunchAgentID != nil)
+            } else {
+                Button("移除…") {
+                    uninstaller.pendingLaunchAgent = agent
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.ink3)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.fill(0.05)))
+                .disabled(uninstaller.isWorking || uninstaller.removingLaunchAgentID != nil)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Tab 3: System Snapshots & Deep Repair

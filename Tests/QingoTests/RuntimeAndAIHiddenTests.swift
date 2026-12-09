@@ -60,6 +60,56 @@ struct RuntimeAndAIHiddenTests {
         #expect(holders.first?.fileCount == 2)
     }
 
+    @Test func lsofGhostParserMergesHelpersToHostAppAndMarksNonGuiHelpers() {
+        let helperPath = "/Applications/Microsoft Edge.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/158.0/Helpers/Microsoft Edge Helper (Aperitif Renderer).app/Contents/MacOS/Microsoft Edge Helper (Aperitif Renderer)"
+        #expect(RuntimeSpaceDiagnostics.outermostAppURL(fromExecutablePath: helperPath)?.path == "/Applications/Microsoft Edge.app")
+        #expect(RuntimeSpaceDiagnostics.outermostAppURL(fromExecutablePath: "/System/Library/Frameworks/CoreServices.framework/Foo.app/Contents/MacOS/Foo") == nil)
+
+        let sample = """
+        p101
+        cMicrosoft Edge Helper
+        s300000000
+        n/tmp/a
+        p102
+        cMicrosoft Edge Helper
+        s350000000
+        n/tmp/b
+        p202
+        cdiskimages-helper
+        s500000000
+        n/tmp/dmg
+        """
+        let holders = RuntimeSpaceDiagnostics.parseLsofGhostOutput(sample, minBytes: 200_000_000) { pid, cmd in
+            if pid == 101 || pid == 102 {
+                return RuntimeSpaceDiagnostics.ResolvedProcess(
+                    groupKey: "com.microsoft.edgemac",
+                    displayName: "Microsoft Edge",
+                    bundleID: "com.microsoft.edgemac",
+                    pid: 100,
+                    canQuitGracefully: true,
+                    guidance: nil
+                )
+            }
+            return RuntimeSpaceDiagnostics.ResolvedProcess(
+                groupKey: "diskimages-helper-\(pid)",
+                displayName: cmd,
+                bundleID: nil,
+                pid: pid,
+                canQuitGracefully: false,
+                guidance: "请在访达边栏推出已挂载的 DMG 磁盘映像，或等待安装镜像校验完成后自动释放。"
+            )
+        }
+        #expect(holders.count == 2)
+        #expect(holders[0].processName == "Microsoft Edge")
+        #expect(holders[0].bytes == 650_000_000)
+        #expect(holders[0].fileCount == 2)
+        #expect(holders[0].canQuitGracefully)
+        #expect(holders[0].pid == 100)
+        #expect(holders[1].processName == "diskimages-helper")
+        #expect(!holders[1].canQuitGracefully)
+        #expect(holders[1].guidance != nil)
+    }
+
     @Test func spaceAlertMentionsRestartWhenSwapIsLarge() {
         let msg = SpaceAlert.body(free: 8_000_000_000, history: [], now: Date(), swapBytes: 12_000_000_000)
         #expect(msg.contains("虚拟内存"))
