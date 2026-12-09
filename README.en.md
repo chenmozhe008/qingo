@@ -45,7 +45,7 @@ Native SwiftUI design · Deeply cleans app, video-editing, and developer caches 
 
 ### 2. App Space Cleanup (Per-App Organization)
 - **Video Editing**: directly cleans **DaVinci Resolve** (`CacheClip`, `OptimizedMedia`, `ProxyMedia`), **Final Cut Pro** (`Render Files`), **Adobe** (`Common/Media Cache Files`, `Peak Files`, `Team Projects Cache`, After Effects disk cache), and **Jianying / CapCut** caches without touching projects or source footage.
-- **Apps & Developer Tools**: detects dynamic Electron app leaf caches (protecting cookies & local storage), Xcode DeviceSupport & 90-day unused simulators, old Playwright browsers (keeps newest), Homebrew / pnpm / npm / uv / pip / Yarn / Bun / SwiftPM / CocoaPods / Go / Conda / Gradle caches, and >7-day stale app updaters.
+- **Apps & Developer Tools**: detects dynamic Electron app leaf caches (protecting cookies & local storage), Xcode DeviceSupport & 90-day unused simulators, old Playwright browsers (keeps newest), Homebrew / pnpm / npm / uv / pip / Yarn / Bun / SwiftPM / CocoaPods / Go / Conda / Gradle caches, >7-day stale app updaters, and finished or idle AI coding temporary worktrees (Claude Code / Codex) with fail-closed guards.
 - **Personal Data Protection**: WeChat / WeCom / Feishu chat records stay locked; Codex monthly chat histories are collapsed and unselected by default.
 
 <p align="center">
@@ -53,7 +53,7 @@ Native SwiftUI design · Deeply cleans app, video-editing, and developer caches 
 </p>
 
 ### 3. Dedicated Tools & Agent Integration
-- **Space Lens**, **Large Files & Duplicates** (Quick Look + live Finder deletion sync), and **App Manager** (full uninstall + leftovers).
+- **Space Lens** (directory-level Space Changes diff + per-folder purpose & safety explanations), **Large Files & Duplicates** (Quick Look + live Finder deletion sync), and **App Manager** (full uninstall, leftovers, and grouped LaunchAgents separating orphaned entries, apps, and local scripts).
 - **Agent Tools (MCP)**: copy the universal MCP config in Settings to let your Agent check disk health, run safe cache auto-clean (toggleable in Settings), or list large items for human review.
 
 ## Download & Build
