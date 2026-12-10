@@ -289,7 +289,7 @@ struct CleanupOutcome: Sendable {
     var report: CleanupReport {
         CleanupReport(movedCount: moved.count, movedBytes: bytes, failures: failures, openApps: openApps,
                       recreatedCount: recreatedCount, alreadyGoneCount: gone.count,
-                      purgedCount: purgedCount, purgedBytes: purgedBytes)
+                      purgedCount: purgedCount, purgedBytes: purgedBytes, volumeReadings: volumes)
     }
 }
 

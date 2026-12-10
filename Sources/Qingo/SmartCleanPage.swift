@@ -714,6 +714,7 @@ struct SmartCleanHomeView: View {
     let result: ScanResult
     @State private var expandActiveTaskDrawer = false
     @State private var confirmMacRestart = false
+    @State private var showSwapDetails = false
     @State private var quittingGhostIDs: Set<String> = []
     @State private var ghostQuitNotes: [String: String] = [:]
 
@@ -849,14 +850,13 @@ struct SmartCleanHomeView: View {
         // Attach each alert to its own background host so SwiftUI macOS never drops sibling alerts.
         .background {
             Color.clear
-                .alert("重启 Mac 以释放虚拟内存空间", isPresented: $confirmMacRestart) {
+                .alert("重启 Mac？", isPresented: $confirmMacRestart) {
                     Button("取消", role: .cancel) {}
                     Button("立即重启 Mac", role: .destructive) {
                         _ = RuntimeSpaceDiagnostics.requestGracefulMacRestart()
                     }
                 } message: {
-                    let swapText = ByteFormat.string(store.runtimeSpace?.swapUsedBytes ?? 0)
-                    Text("重启后 macOS 会立即释放约 \(swapText) 的虚拟内存交换空间。系统会先提醒各软件保存未保存的文档与工程，请确认当前工作已就绪。")
+                    Text("重启可暂时腾出交换空间。macOS 会在恢复工作后按需重新使用这部分空间。请先保存正在编辑的文件。")
                 }
         }
         .background {
@@ -934,7 +934,7 @@ struct SmartCleanHomeView: View {
                 HStack(spacing: 6) {
                     Image(systemName: discretionaryBytes > 0 ? "scope" : "checkmark.seal.fill")
                         .font(.system(size: 12))
-                    Text(discretionaryBytes > 0 ? "全盘已发现可整理空间" : "常规缓存与专项均已清爽")
+                    Text(discretionaryBytes > 0 ? "分类占用概览" : "常规缓存与专项均已清爽")
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(discretionaryBytes > 0 ? Theme.indigo : Theme.green)
@@ -945,7 +945,7 @@ struct SmartCleanHomeView: View {
                 if discretionaryBytes > 0 {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         BigBytes(bytes: discretionaryBytes, size: compact ? 38 : 46)
-                        Text("常规缓存已清净")
+                        Text("暂无可自动清理的缓存")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(Theme.green)
                     }
@@ -954,6 +954,13 @@ struct SmartCleanHomeView: View {
                     Text("当前没有可自动清理的缓存")
                         .font(.system(size: compact ? 20 : 23, weight: .bold))
                         .padding(.top, 10)
+                }
+
+                if discretionaryBytes > 0 {
+                    Text("包含个人文件和应用数据，不会自动删除。")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.top, 6)
                 }
 
                 if let bar = deepBreakdownSegments(safeBytes: 0) {
@@ -971,25 +978,6 @@ struct SmartCleanHomeView: View {
                     browserNoticeRow.padding(.top, 10)
                 }
 
-                if let snap = store.runtimeSpace,
-                   snap.purgeableBytes >= 500_000_000 || snap.swapUsedBytes >= 1_000_000_000 {
-                    HStack(spacing: 12) {
-                        Text("真实可用 \(ByteFormat.string(snap.realAvailableBytes))")
-                        if snap.purgeableBytes >= 500_000_000 {
-                            Text("· 系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
-                        }
-                        if snap.swapUsedBytes >= 1_000_000_000 {
-                            Text("· 运行态 Swap \(ByteFormat.string(snap.swapUsedBytes))")
-                                .foregroundStyle(snap.swapUsedBytes >= 4_000_000_000 ? Theme.amber : Theme.ink3)
-                        }
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.ink3)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                    .padding(.top, 10)
-                }
             } else if !hasAnythingSafe {
                 HStack(spacing: 6) {
                     Image(systemName: lowSpace ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
@@ -1099,142 +1087,110 @@ struct SmartCleanHomeView: View {
                 }
                 .padding(.top, 16)
 
-                if let snap = store.runtimeSpace,
-                   snap.purgeableBytes >= 500_000_000 || snap.swapUsedBytes >= 1_000_000_000 {
-                    HStack(spacing: 12) {
-                        Text("真实可用 \(ByteFormat.string(snap.realAvailableBytes))")
-                        if snap.purgeableBytes >= 500_000_000 {
-                            Text("· 系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
-                        }
-                        if snap.swapUsedBytes >= 1_000_000_000 {
-                            Text("· 运行态 Swap \(ByteFormat.string(snap.swapUsedBytes))")
-                                .foregroundStyle(snap.swapUsedBytes >= 4_000_000_000 ? Theme.amber : Theme.ink3)
-                        }
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.ink3)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                    .padding(.top, 10)
-                }
             }
+            runtimeSpaceDetails
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    nonisolated static func showsSwapDetails(_ used: Int64) -> Bool {
+        used >= 5_000_000_000
+    }
+
+    @ViewBuilder
+    private var runtimeSpaceDetails: some View {
+        if let snap = store.runtimeSpace,
+           snap.purgeableBytes >= 500_000_000 || Self.showsSwapDetails(snap.swapUsedBytes) {
+            HStack(spacing: 12) {
+                if snap.purgeableBytes >= 500_000_000 {
+                    Text("系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
+                }
+                if Self.showsSwapDetails(snap.swapUsedBytes) {
+                    Button("交换空间详情") { showSwapDetails.toggle() }
+                        .buttonStyle(.link)
+                        .onDisappear { showSwapDetails = false }
+                        .popover(isPresented: $showSwapDetails) {
+                            let free = store.volumeCapacity(for: result.root)?.free ?? result.volumeFreeBytes ?? 0
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("交换空间（Swap）").font(.headline)
+                                Text("当前已用 \(ByteFormat.string(snap.swapUsedBytes))").monospacedDigit()
+                                Text("macOS 按负载使用启动盘存放部分内存数据。")
+                                    .foregroundStyle(Theme.ink2)
+                                if snap.shouldRecommendRestart(freeBytes: free) {
+                                    Button("重启 Mac…") {
+                                        showSwapDetails = false
+                                        confirmMacRestart = true
+                                    }
+                                    .buttonStyle(.link)
+                                }
+                            }
+                            .padding(14)
+                        }
+                }
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.ink3)
+            .monospacedDigit()
+            .padding(.top, 10)
+        }
+    }
+
     @ViewBuilder
     private var runtimeSpaceBanners: some View {
-        let liveFree = store.volumeCapacity(for: result.root)?.free ?? result.volumeFreeBytes ?? 0
-        if let snap = store.runtimeSpace {
-            let showSwap = snap.shouldRecommendRestart(freeBytes: liveFree)
-            let ghosts = snap.ghostHolders
-            if showSwap || !ghosts.isEmpty {
-                VStack(spacing: 10) {
-                    if showSwap {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
-                                IconTile(symbol: "arrow.counterclockwise.circle.fill", tint: Theme.amber, size: 32)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("重启 Mac 可立即释放约 \(ByteFormat.string(snap.swapUsedBytes)) 虚拟内存（\(snap.uptimeDescription)）")
-                                        .font(.system(size: 13.5, weight: .bold))
-                                        .foregroundStyle(Theme.ink)
-                                    Text("该空间由 macOS 内核锁定为交换文件（Swap），任何清理软件都无法直接删除，重启后会瞬间归还。")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.ink2)
-                                }
-                                Spacer(minLength: 8)
-                                Button {
-                                    confirmMacRestart = true
-                                } label: {
-                                    Label("重启释放", systemImage: "power")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.amber))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if !snap.topMemoryApps.isEmpty {
-                                HStack(spacing: 8) {
-                                    Text("当前内存占用较高（不用时 ⌘Q 退出可减少 Swap 膨胀）：")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.ink3)
-                                    ForEach(snap.topMemoryApps) { app in
-                                        Text("\(app.name) \(ByteFormat.string(app.rssBytes))")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(Theme.ink2)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Theme.fill(0.06)))
-                                            .monospacedDigit()
-                                    }
-                                    Spacer(minLength: 0)
-                                }
+        if let ghosts = store.runtimeSpace?.ghostHolders, !ghosts.isEmpty {
+            VStack(spacing: 10) {
+                ForEach(ghosts.prefix(2)) { holder in
+                    let app = holder.canQuitGracefully ? NSRunningApplication(processIdentifier: holder.pid) : nil
+                    let mayQuit = app?.activationPolicy == .regular && app?.isTerminated == false
+                    HStack(spacing: 12) {
+                        IconTile(symbol: mayQuit ? "app.badge.checkmark" : "externaldrive.badge.timemachine", tint: Theme.indigo, size: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mayQuit
+                                 ? "「\(holder.processName)」仍在使用已删除的文件"
+                                 : "约 \(ByteFormat.string(holder.bytes)) 暂未释放")
+                                .font(.system(size: 13, weight: .semibold))
+                            if let note = ghostQuitNotes[holder.id] {
+                                Text(note)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.amber)
+                            } else if mayQuit {
+                                Text("约 \(ByteFormat.string(holder.bytes)) 暂未释放。退出应用后，小清会重新检查。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.ink2)
+                            } else {
+                                Text("后台程序仍在使用这些已删除的文件。使用结束后，macOS 会自动释放空间，无需操作。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.ink2)
                             }
                         }
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Theme.amber.opacity(0.075))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(Theme.amber.opacity(0.24), lineWidth: 1)
-                                )
-                        )
-                    }
-
-                    ForEach(ghosts.prefix(2)) { holder in
-                        HStack(spacing: 12) {
-                            IconTile(symbol: holder.canQuitGracefully ? "app.badge.checkmark" : "externaldrive.badge.timemachine", tint: Theme.indigo, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("「\(holder.processName)」正锁住 \(ByteFormat.string(holder.bytes)) 已删除临时空间")
-                                    .font(.system(size: 13, weight: .semibold))
-                                if let note = ghostQuitNotes[holder.id] {
-                                    Text(note)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.amber)
+                        Spacer(minLength: 8)
+                        if mayQuit {
+                            Button(quittingGhostIDs.contains(holder.id) ? "正在退出…" : "退出应用") {
+                                let sent = app?.terminate() ?? false
+                                if !sent {
+                                    ghostQuitNotes[holder.id] = "未能自动退出「\(holder.processName)」，请手动按 ⌘Q 彻底退出。"
                                 } else {
-                                    Text(holder.guidance ?? "彻底退出并重开该应用即可立即释放（无需重启电脑）。")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Theme.ink2)
-                                }
-                            }
-                            Spacer(minLength: 8)
-                            if holder.canQuitGracefully {
-                                Button(quittingGhostIDs.contains(holder.id) ? "正在退出…" : "优雅退出") {
-                                    let sent = RuntimeSpaceDiagnostics.terminateAppGracefully(bundleID: holder.bundleID, pid: holder.pid)
-                                    if !sent {
-                                        ghostQuitNotes[holder.id] = "未能自动退出「\(holder.processName)」，请手动按 ⌘Q 彻底退出。"
-                                    } else {
-                                        quittingGhostIDs.insert(holder.id)
-                                        ghostQuitNotes[holder.id] = nil
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                            quittingGhostIDs.remove(holder.id)
-                                            store.refreshRuntimeSpace(includeGhosts: true)
-                                            store.refreshDisplayVolumes()
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                                                if store.runtimeSpace?.ghostHolders.contains(where: { $0.id == holder.id }) == true {
-                                                    ghostQuitNotes[holder.id] = "已发送退出请求，若仍未释放请检查「\(holder.processName)」是否有未保存或关闭确认弹窗。"
-                                                }
+                                    quittingGhostIDs.insert(holder.id)
+                                    ghostQuitNotes[holder.id] = nil
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        quittingGhostIDs.remove(holder.id)
+                                        store.refreshRuntimeSpace(includeGhosts: true)
+                                        store.refreshDisplayVolumes()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                            if store.runtimeSpace?.ghostHolders.contains(where: { $0.id == holder.id }) == true {
+                                                ghostQuitNotes[holder.id] = "已发送退出请求，若仍未释放请检查「\(holder.processName)」是否有未保存或关闭确认弹窗。"
                                             }
                                         }
                                     }
                                 }
-                                .buttonStyle(ToolbarButtonStyle(tinted: false))
-                                .disabled(quittingGhostIDs.contains(holder.id))
-                            } else if holder.processName.lowercased().contains("diskimages") {
-                                Button("在访达查看") {
-                                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Volumes"))
-                                }
-                                .buttonStyle(ToolbarButtonStyle(tinted: false))
                             }
+                            .buttonStyle(ToolbarButtonStyle(tinted: false))
+                            .disabled(quittingGhostIDs.contains(holder.id))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .appleGroupedCard(radius: 13)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .appleGroupedCard(radius: 13)
                 }
             }
         }
@@ -1826,7 +1782,7 @@ struct SmartCleanHomeView: View {
             Text("退出运行中的浏览器可额外清理 \(ByteFormat.string(store.deferredBrowserBytes))")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.amber)
-            Button(store.isQuittingBrowsers ? "正在退出…" : "退出并清理") {
+            Button(store.isQuittingBrowsers ? "正在退出…" : "退出浏览器后确认清理") {
                 store.quitBlockedBrowsersAndClean()
             }
             .buttonStyle(ResultActionButtonStyle())
@@ -1930,17 +1886,17 @@ struct SmartCleanHomeView: View {
                 let ok = report.totalClearedCount > 0
                 Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .foregroundStyle(ok ? Theme.green : Theme.amber)
-                if report.purgedCount > 0 && report.movedCount > 0 {
-                    Text("已直接释放 \(ByteFormat.string(report.purgedBytes)) 缓存，并将 \(report.movedCount) 项（约 \(ByteFormat.string(report.movedBytes))）移到废纸篓")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(report.actionSummary)
                         .font(.system(size: 13, weight: .semibold))
-                } else if report.purgedCount > 0 {
-                    Text("已直接清理 \(report.purgedCount) 项缓存，立即释放 \(ByteFormat.string(report.purgedBytes)) 磁盘空间")
-                        .font(.system(size: 13, weight: .semibold))
-                } else if report.movedCount > 0 {
-                    Text("已移到废纸篓 \(report.movedCount) 项（约 \(ByteFormat.string(report.movedBytes))）")
-                        .font(.system(size: 13, weight: .semibold))
-                } else {
-                    Text("未能清理所选项目").font(.system(size: 13, weight: .semibold))
+                    if report.movedCount > 0 {
+                        Text("移到废纸篓的文件仍占用磁盘空间。")
+                            .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    }
+                    ForEach(report.measuredSpaceChanges, id: \.id) { reading in
+                        Text(reading.text)
+                            .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    }
                 }
                 Spacer()
                 if !store.undoable.isEmpty {

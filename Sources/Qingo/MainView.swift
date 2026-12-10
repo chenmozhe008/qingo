@@ -1049,7 +1049,7 @@ struct MainView: View {
                     Button {
                         store.quitBlockedBrowsersAndClean()
                     } label: {
-                        Text(store.isQuittingBrowsers ? "正在退出浏览器…" : "退出并清理")
+                        Text(store.isQuittingBrowsers ? "正在退出浏览器…" : "退出浏览器后确认清理")
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .buttonStyle(ResultActionButtonStyle())
@@ -2378,15 +2378,16 @@ struct MainView: View {
     private func cleanupReportBanner(_ report: CleanupReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: report.movedCount > 0 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(report.movedCount > 0 ? Theme.green : Theme.amber)
+                Image(systemName: report.totalClearedCount > 0 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(report.totalClearedCount > 0 ? Theme.green : Theme.amber)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(report.movedCount > 0
-                         ? "已移到废纸篓 \(report.movedCount) 项（占用约 \(ByteFormat.string(report.movedBytes))）"
-                         : "没有文件移到废纸篓")
+                    Text(report.actionSummary)
                         .font(.system(size: 13.5, weight: .semibold))
                     if report.movedCount > 0 {
-                        Text("文件仍占用磁盘空间。清空废纸篓后，可用空间由 macOS 更新。")
+                        Text("移到废纸篓的文件仍占用磁盘空间。")
+                    }
+                    ForEach(report.measuredSpaceChanges, id: \.id) { reading in
+                        Text(reading.text)
                     }
                     if report.recreatedCount > 0 {
                         Text("\(report.recreatedCount) 项的原位置已生成新缓存。")
@@ -2542,6 +2543,7 @@ struct MainView: View {
         let items = decided + store.itemsToClean.filter { !store.isDecidable($0) }
         let quit = store.runningOwners
         let listHeight = items.reduce(CGFloat(0)) { $0 + (store.isDecidable($1) ? 72 : 52) }
+        let direct = store.confirmationDirectlyDeletesCaches
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 Image(systemName: "trash.circle.fill")
@@ -2549,8 +2551,10 @@ struct MainView: View {
                     .foregroundStyle(Theme.accent)
                     .shadow(color: Theme.cyan.opacity(0.5), radius: 10)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("移到废纸篓").font(.system(size: 20, weight: .bold))
-                    Text("共 \(items.count) 项，\(ByteFormat.string(ScanStore.cleanupSum(items)))。移到废纸篓后可随时恢复。")
+                    Text(direct ? "确认清理浏览器缓存" : "移到废纸篓").font(.system(size: 20, weight: .bold))
+                    Text(direct
+                         ? "共 \(items.count) 项，约 \(ByteFormat.string(ScanStore.cleanupSum(items)))。只清理缓存，不删除浏览记录和账号数据。"
+                         : "共 \(items.count) 项，\(ByteFormat.string(ScanStore.cleanupSum(items)))。移到废纸篓后可随时恢复。")
                         .font(.system(size: 13.5))
                         .foregroundStyle(Theme.ink2)
                 }
@@ -2604,7 +2608,7 @@ struct MainView: View {
                 Button("返回") { store.showTrashConfirmation = false }
                     .buttonStyle(GhostButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("移到废纸篓") { store.trashSelectedItems() }
+                Button(direct ? "清理浏览器缓存" : "移到废纸篓") { store.confirmReviewedCleanup() }
                     .buttonStyle(HeroButtonStyle())
                     .disabled(items.isEmpty || (!decided.isEmpty && !store.confirmDecided))
                     .keyboardShortcut(.defaultAction)

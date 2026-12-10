@@ -3,6 +3,28 @@ import Testing
 @testable import Qingo
 
 struct CleanupFollowupTests {
+    @Test func swapDetailsStartAtFiveDecimalGigabytes() {
+        #expect(!SmartCleanHomeView.showsSwapDetails(0))
+        #expect(!SmartCleanHomeView.showsSwapDetails(4_999_999_999))
+        #expect(SmartCleanHomeView.showsSwapDetails(5_000_000_000))
+        #expect(SmartCleanHomeView.showsSwapDetails(9_000_000_000))
+    }
+
+    @Test func cleanupReportSeparatesActionsFromActualSpace() {
+        let now = Date()
+        let disk = URL(fileURLWithPath: "/")
+        let before = VolumeSpaceReading(uuid: "disk", mount: disk, label: "Mac", available: 100, measuredAt: now)
+        let after = VolumeSpaceReading(uuid: "disk", mount: disk, label: "Mac", available: 100, measuredAt: now.addingTimeInterval(1))
+        var report = CleanupReport(movedCount: 1, movedBytes: 200, failures: [], openApps: [], purgedCount: 2, purgedBytes: 300)
+        #expect(report.actionSummary.contains("已移到废纸篓 1 项"))
+        #expect(report.actionSummary.contains("已清理 2 项缓存"))
+        #expect(!report.actionSummary.contains("释放"))
+        report.volumeReadings = [CleanupVolumeReading(before: before, afterMove: nil)]
+        #expect(report.measuredSpaceChanges.isEmpty)
+        report.volumeReadings = [CleanupVolumeReading(before: before, afterMove: after)]
+        #expect(report.measuredSpaceChanges.map(\.text) == ["Mac可用空间：无变化"])
+    }
+
     @Test func volumeChangesUseTheSameDiskAndForwardTime() throws {
         let now = Date()
         let before = VolumeSpaceReading(uuid: "disk-one", mount: URL(fileURLWithPath: "/"),

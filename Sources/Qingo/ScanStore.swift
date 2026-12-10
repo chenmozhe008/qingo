@@ -112,6 +112,7 @@ final class ScanStore: ObservableObject {
     @Published var selectedID: URL?
     @Published var selectedCleanupIDs: Set<URL> = []
     @Published var showTrashConfirmation = false
+    private(set) var confirmingBrowserCleanup = false
     @Published var showCleanupHistory = false
     @Published var showingHistory = false
     @Published var showingSettings = false
@@ -924,7 +925,9 @@ final class ScanStore: ObservableObject {
                         recreatedCount: purgeOutcome.recreatedCount + moveOutcome.recreatedCount,
                         alreadyGoneCount: totalGone,
                         purgedCount: totalPurged,
-                        purgedBytes: purgeOutcome.purgedBytes
+                        purgedBytes: purgeOutcome.purgedBytes,
+                        volumeReadings: !orphanMovedEntries.isEmpty || (totalPurged > 0 && totalMoved > 0) ? []
+                            : (totalPurged > 0 ? purgeOutcome.volumes : moveOutcome.volumes)
                     )
                 }
             }
@@ -936,7 +939,17 @@ final class ScanStore: ObservableObject {
         return selectedCleanupItems.filter { category.contains($0) }
     }
 
-    func reviewCleanup(scope: ItemFilter? = nil, only: Set<URL>? = nil) {
+    var confirmationDirectlyDeletesCaches: Bool {
+        confirmingBrowserCleanup && !itemsToClean.isEmpty && itemsToClean.allSatisfy { policy.isDirectPurgeEligible($0) }
+    }
+
+    func confirmReviewedCleanup() {
+        if confirmationDirectlyDeletesCaches { purgeSelectedCaches() }
+        else { trashSelectedItems() }
+    }
+
+    func reviewCleanup(scope: ItemFilter? = nil, only: Set<URL>? = nil, confirmAfterBrowserExit: Bool = false) {
+        confirmingBrowserCleanup = confirmAfterBrowserExit
         cleanupScope = scope
         cleanupOnly = only
         refreshBrowserAvailability()
@@ -945,7 +958,7 @@ final class ScanStore: ObservableObject {
         confirmDecided = false
         // Strictly whitelisted regenerable caches go directly in one click so APFS free space increases immediately.
         // Decided user items (large files, backups, dependencies) and project-name build caches stay in Trash confirmation.
-        if itemsToClean.allSatisfy({ policy.isDirectPurgeEligible($0) }) {
+        if !confirmAfterBrowserExit && itemsToClean.allSatisfy({ policy.isDirectPurgeEligible($0) }) {
             purgeSelectedCaches()
             return
         }
@@ -2096,7 +2109,7 @@ final class ScanStore: ObservableObject {
                     var tail = ""
                     if outcome.failedCount > 0 { tail += "，\(outcome.failedCount) 项未能删除" }
                     if outcome.skippedOutsideTrash > 0 { tail += "，\(outcome.skippedOutsideTrash) 项在外置卷废纸篓中已保留" }
-                    self.message = "已永久释放 \(outcome.purgedCount) 项（约 \(ByteFormat.string(outcome.purgedBytes))）\(tail)"
+                    self.message = "已永久删除 \(outcome.purgedCount) 项（约 \(ByteFormat.string(outcome.purgedBytes))）\(tail)"
                 } else {
                     self.message = outcome.failedCount > 0 || outcome.skippedOutsideTrash > 0
                         ? "部分项目未能从废纸篓删除，可在访达中清空。"
@@ -2125,7 +2138,7 @@ final class ScanStore: ObservableObject {
             self.refreshBrowserAvailability()
             let nowReady = blockedIDs.filter { self.deferredBrowsers[$0] == nil }
             if !nowReady.isEmpty {
-                self.reviewCleanup(only: nowReady)
+                self.reviewCleanup(only: nowReady, confirmAfterBrowserExit: true)
             } else if !result.allExited {
                 self.message = "部分浏览器尚未退出，请确认保存后退出再试。"
             }

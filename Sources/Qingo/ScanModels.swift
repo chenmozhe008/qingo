@@ -110,6 +110,28 @@ struct CleanupReport: Sendable {
     /// Pure caches purged directly without going through Trash (immediately freeing APFS space).
     var purgedCount: Int = 0
     var purgedBytes: Int64 = 0
+    var volumeReadings: [CleanupVolumeReading] = []
+
+    var actionSummary: String {
+        var parts: [String] = []
+        if purgedCount > 0 { parts.append("已清理 \(purgedCount) 项缓存（约 \(ByteFormat.string(purgedBytes))）") }
+        if movedCount > 0 { parts.append("已移到废纸篓 \(movedCount) 项（约 \(ByteFormat.string(movedBytes))）") }
+        return parts.isEmpty ? "未能清理所选项目" : parts.joined(separator: "；")
+    }
+
+    struct MeasuredSpaceChange: Identifiable {
+        let id: String
+        let text: String
+    }
+
+    var measuredSpaceChanges: [MeasuredSpaceChange] {
+        volumeReadings.compactMap { volume in
+            guard let after = volume.afterMove, let delta = after.change(since: volume.before) else { return nil }
+            let change = delta == 0 ? "无变化"
+                : (delta > 0 ? "增加 " : "减少 ") + ByteFormat.string(abs(delta))
+            return MeasuredSpaceChange(id: volume.id, text: "\(volume.before.label)可用空间：\(change)")
+        }
+    }
 
     var totalClearedCount: Int { movedCount + purgedCount }
     var totalClearedBytes: Int64 {
