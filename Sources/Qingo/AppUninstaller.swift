@@ -189,10 +189,13 @@ enum AppFamily {
     private static let office: Set<String> = ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint",
                                               "com.microsoft.onenote.mac", "com.microsoft.Outlook"]
 
+    private static let iWork: Set<String> = ["com.apple.Keynote", "com.apple.Pages", "com.apple.Numbers"]
+
     static func name(of app: InstalledApp) -> String? {
         if app.bundleID.hasPrefix("com.blackmagic-design.") { return "Blackmagic Design" }
         if app.bundleID.hasPrefix("com.adobe.") || app.name.hasPrefix("Adobe ") { return "Adobe" }
         if office.contains(app.bundleID) { return "Microsoft Office" }
+        if iWork.contains(app.bundleID) { return "iWork" }
         return nil
     }
 }
@@ -252,10 +255,20 @@ struct AppUninstaller: Sendable {
     }
 
     private func single(_ url: URL) -> InstalledApp? {
-        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple."), id != Bundle.main.bundleIdentifier,
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier,
+              Self.isListableApp(id: id, at: url),
               !Self.isBackgroundOnly(bundle), !Self.isRuntimeLauncher(id) else { return nil }
         let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
         return InstalledApp(id: url, name: name, bundleID: id, version: bundle.infoDictionary?["CFBundleShortVersionString"] as? String)
+    }
+
+    /// Apple also distributes removable App Store apps. Keep system apps and links out.
+    private static func isListableApp(id: String, at url: URL) -> Bool {
+        guard id.hasPrefix("com.apple.") else { return true }
+        guard id != "com.apple.Safari", CanonicalPath.isDirect(url) else { return false }
+        let receipt = url.appending(path: "Contents/_MASReceipt/receipt")
+        return CanonicalPath.isDirect(receipt)
+            && (try? receipt.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
     /// A helper with no interface at all (LSBackgroundOnly), started by something else: not an app anyone
@@ -308,7 +321,8 @@ struct AppUninstaller: Sendable {
         let generic: Set<String> = ["electron", "chromium", "helper", "app", "application", "launcher", "updater"]
         let names = Set(ids + [app.name, Bundle(url: app.appURL)?.infoDictionary?["CFBundleName"] as? String].compactMap { $0 }
             .filter { $0.count > 2 && !generic.contains($0.lowercased()) })
-        let tool = CreativeApp.allCases.first { $0.isInstalled && ids.contains($0.bundleID) }
+        let tool = ids.contains(where: CreativeApp.finalCut.apps.contains) ? CreativeApp.finalCut
+            : CreativeApp.allCases.first { $0.isInstalled && ids.contains($0.bundleID) }
         // An editor's own data is the user's work, not a tool's settings: kept unless asked for.
         let dataKind: TraceKind = tool.map { [.video, .design].contains($0.group) } == true ? .projects : .toolData
         for name in names {

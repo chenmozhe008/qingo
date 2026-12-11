@@ -105,7 +105,7 @@ struct CreativeApp: Hashable, Sendable, Identifiable {
                                                  "Library/Application Support/Adobe/Common/Peak Files",
                                                  "Library/Application Support/Adobe/Common/Team Projects Cache"],
                                         cleanHow: "AE、Premiere 共用的媒体与波形缓存，可直接安全清理")
-    static let finalCut = CreativeApp("fcp", "Final Cut Pro", .video, short: "Final Cut", apps: ["com.apple.FinalCut"],
+    static let finalCut = CreativeApp("fcp", "Final Cut Pro", .video, short: "Final Cut", apps: ["com.apple.FinalCut", "com.apple.FinalCutApp"],
                                       cleanHow: "支持直接识别并清理资源库中的渲染文件（Render Files），不碰原始素材")
     static let davinci = CreativeApp("resolve", "DaVinci Resolve", .video, short: "达芬奇", apps: ["com.blackmagic-design.DaVinciResolve", "DaVinci Resolve"],
                                      folders: ["DaVinci Resolve"],
