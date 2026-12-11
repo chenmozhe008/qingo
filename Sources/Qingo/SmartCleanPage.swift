@@ -1470,9 +1470,9 @@ struct SmartCleanHomeView: View {
         if appSpaceTotal > 0 || !result.chatApps.isEmpty {
             let sub: String = {
                 if aiHiddenCount > 0 && chatBytes > 0 {
-                    return "按软件归类 · 含 \(aiHiddenCount) 项可清缓存与社交空间"
+                    return "按软件归类 · 含 \(aiHiddenCount) 项软件数据与社交空间"
                 } else if aiHiddenCount > 0 {
-                    return "按软件归类 · \(aiHiddenCount) 项缓存与渲染文件可清理"
+                    return "按软件归类 · \(aiHiddenCount) 项缓存与软件数据"
                 } else {
                     return "微信、剪映与常用软件 · 缓存与数据已分层"
                 }

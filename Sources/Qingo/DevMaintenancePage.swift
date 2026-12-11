@@ -13,6 +13,7 @@ struct DevMaintenancePage: View {
     @State private var appCategoryFilter: AppSpaceCategory = .all
     @State private var expandedHistoryBuckets: Set<String> = []
     @State private var expandedExtraBuckets: Set<String> = []
+    @State private var installedEditorIDs: Set<String> = []
 
     enum AppSpaceCategory: String, CaseIterable, Identifiable {
         case all = "全部软件"
@@ -41,11 +42,17 @@ struct DevMaintenancePage: View {
         let deepFindings: [AIHiddenSpaceScanner.Finding]
         let readOnly: [ScanItem]
 
+        var isEditor: Bool { EditorAppSpace.ids.contains(id) }
+        let editorRows: [EditorAppSpace.Row]
+
         var cleanableBytes: Int64 { ScanStore.cleanupSum(cleanable) }
         var deepBytes: Int64 { deepFindings.reduce(0) { $0 + $1.bytes } }
         var readOnlyBytes: Int64 { readOnly.reduce(0) { $0 + $1.bytes } }
         var chatBytes: Int64 { chatUsage?.bytes ?? 0 }
-        var totalBytes: Int64 { cleanableBytes + max(deepBytes, 0) + readOnlyBytes + chatBytes }
+        var totalBytes: Int64 {
+            if isEditor { return cleanableBytes + EditorAppSpace.occupiedBytes(editorRows) }
+            return cleanableBytes + max(deepBytes, 0) + readOnlyBytes + chatBytes
+        }
     }
 
     private var aiBuckets: [AIBucket] {
@@ -54,7 +61,7 @@ struct DevMaintenancePage: View {
         for item in store.shownItems {
             guard let app = CreativeApp.of(item), groups.contains(app.group) else { continue }
             var current = scanMap[app.id] ?? (app, [], [])
-            if item.kind == .cache && item.canTrash {
+            if item.kind == .cache && item.canTrash && !CreativeApp.isReviewCache(item.url) {
                 current.cleanable.append(item)
             } else {
                 current.readOnly.append(item)
@@ -69,7 +76,7 @@ struct DevMaintenancePage: View {
         }
 
         let appByID = Dictionary(uniqueKeysWithValues: CreativeApp.allCases.map { ($0.id, $0) })
-        let allIDs = Set(scanMap.keys).union(deepMap.keys)
+        let allIDs = Set(scanMap.keys).union(deepMap.keys).union(installedEditorIDs)
 
         var buckets: [AIBucket] = allIDs.compactMap { id -> AIBucket? in
             let scanned = scanMap[id]
@@ -90,6 +97,7 @@ struct DevMaintenancePage: View {
                 }
             }()
             let subtitle: String = {
+                if EditorAppSpace.ids.contains(id) { return "影音剪辑 · 项目与素材受保护" }
                 if let app {
                     switch app.group {
                     case .video: return "影音剪辑 · 缓存与工程已分开"
@@ -102,7 +110,6 @@ struct DevMaintenancePage: View {
                 case "updater": return "超 7 天未安装的应用更新包"
                 case "telegram": return "社交沟通 · 云端媒体缓存"
                 case "gdrive": return "云盘离线缓存"
-                case "fcp", "resolve": return "影音剪辑 · 渲染缓存可直接清理"
                 default: return "应用深度缓存"
                 }
             }()
@@ -138,9 +145,11 @@ struct DevMaintenancePage: View {
                 tint: tint,
                 cleanable: scanned?.cleanable ?? [],
                 deepFindings: findings,
-                readOnly: scanned?.readOnly ?? []
+                readOnly: scanned?.readOnly ?? [],
+                editorRows: EditorAppSpace.ids.contains(id)
+                    ? EditorAppSpace.rows(items: scanned?.readOnly ?? [], findings: findings) : []
             )
-            return bucket.totalBytes > 0 ? bucket : nil
+            return bucket.totalBytes > 0 || installedEditorIDs.contains(id) ? bucket : nil
         }
 
         // Unify consumer social/chat apps (WeChat, Feishu, WeCom, etc.) into the same per-app view
@@ -156,7 +165,8 @@ struct DevMaintenancePage: View {
                 tint: Theme.green,
                 cleanable: [],
                 deepFindings: [],
-                readOnly: []
+                readOnly: [],
+                editorRows: []
             ))
         }
 
@@ -178,13 +188,13 @@ struct DevMaintenancePage: View {
     }
 
     private var selectedDeepFindings: [AIHiddenSpaceScanner.Finding] {
-        (store.aiHiddenReport?.findings ?? []).filter { selectedAIHiddenIDs.contains($0.id) }
+        (store.aiHiddenReport?.findings ?? []).filter { $0.tier != .videoRenderCache && selectedAIHiddenIDs.contains($0.id) }
     }
 
     private var subtitleText: String {
         switch store.devMaintenanceTab {
         case .ai:
-            "按你电脑上实际安装的软件归类：纯缓存与渲染文件可放心清理，聊天记录与历史对话默认保护或折叠。"
+            "按软件查看已识别的本机数据。可清理的缓存可勾选；工程、素材和受保护的数据仅显示占用。"
         case .projects:
             "在「\(ToolText.short(store.dev.root))」中查找可安全清理的项目构建产物，源代码与依赖配置保持不动。"
         case .cli:
@@ -441,9 +451,15 @@ struct DevMaintenancePage: View {
         }
         .animation(.easeOut(duration: 0.18), value: totalPickedCount > 0)
         .onAppear {
-            if store.aiHiddenReport == nil && !store.isScanningAIHidden {
-                store.refreshAIHiddenSpace()
+            if !AppHome.isDemo {
+                installedEditorIDs = EditorAppSpace.installedIDs {
+                    NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+                }
             }
+            store.refreshAIHiddenSpaceIfNeeded()
+        }
+        .onChange(of: EditorAppSpace.finalCutLibraries(from: store.shownItems)) {
+            store.refreshAIHiddenSpaceIfNeeded()
         }
         .alert("将收集篮中的 \(totalPickedCount) 项移到废纸篓", isPresented: $confirmTrashAIHidden) {
             Button("取消", role: .cancel) {}
@@ -477,7 +493,7 @@ struct DevMaintenancePage: View {
         let icon = bundleIcon ?? fallbackIcon
 
         let historyFindings = bucket.deepFindings.filter { $0.tier == .staleSessionOrMedia }
-        let actionableDeep = bucket.deepFindings.filter { $0.tier != .staleSessionOrMedia }
+        let actionableDeep = bucket.deepFindings.filter { $0.tier != .staleSessionOrMedia && $0.tier != .videoRenderCache }
         let isHistoryExpanded = expandedHistoryBuckets.contains(bucket.id)
         let isExtraExpanded = expandedExtraBuckets.contains(bucket.id)
         let visibleActionable = isExtraExpanded ? actionableDeep : Array(actionableDeep.prefix(3))
@@ -494,7 +510,7 @@ struct DevMaintenancePage: View {
                     Text(bucket.subtitle).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                 }
                 Spacer()
-                Text(ByteFormat.string(bucket.totalBytes))
+                Text(bucket.totalBytes > 0 ? ByteFormat.string(bucket.totalBytes) : "—")
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .monospacedDigit()
             }
@@ -675,7 +691,44 @@ struct DevMaintenancePage: View {
             }
 
             // 3) Protected read-only data
-            if !bucket.readOnly.isEmpty {
+            if bucket.isEditor {
+                let rows = bucket.editorRows
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(rows.prefix(3)) { row in
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill").font(.system(size: 11))
+                            Text(row.title).lineLimit(1)
+                            Spacer()
+                            let included = EditorAppSpace.isIncludedInLibrary(row, rows: rows)
+                            Text((included ? "已计入资源库 · " : "") + ByteFormat.string(row.bytes))
+                                .monospacedDigit()
+                            Button("在访达中显示", systemImage: "folder") {
+                                store.revealInFinder(row.url)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.fill(0.03)))
+                        .help(row.url.path)
+                    }
+                    if rows.count > 3 {
+                        Text("另有 \(rows.count - 3) 项已计入占用。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.ink3)
+                    }
+                    if !rows.contains(where: \.isMedia) {
+                        Text(store.isScanningAIHidden || store.aiHiddenReport == nil
+                             ? "正在核对渲染缓存…"
+                             : "本次扫描未发现需单独列出的渲染缓存。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.ink3)
+                    }
+                }
+            } else if !bucket.readOnly.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(bucket.readOnly.prefix(3)) { item in
                         HStack(spacing: 8) {

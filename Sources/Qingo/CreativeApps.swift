@@ -106,11 +106,11 @@ struct CreativeApp: Hashable, Sendable, Identifiable {
                                                  "Library/Application Support/Adobe/Common/Team Projects Cache"],
                                         cleanHow: "AE、Premiere 共用的媒体与波形缓存，可直接安全清理")
     static let finalCut = CreativeApp("fcp", "Final Cut Pro", .video, short: "Final Cut", apps: ["com.apple.FinalCut", "com.apple.FinalCutApp"],
-                                      cleanHow: "支持直接识别并清理资源库中的渲染文件（Render Files），不碰原始素材")
+                                      cleanHow: "资源库和素材仅显示占用。清理渲染文件请在 Final Cut Pro 中使用「文件 → 删除已生成的资源库文件」。")
     static let davinci = CreativeApp("resolve", "DaVinci Resolve", .video, short: "达芬奇", apps: ["com.blackmagic-design.DaVinciResolve", "DaVinci Resolve"],
                                      folders: ["DaVinci Resolve"],
                                      caches: ["Library/Caches/Blackmagic Design"],
-                                     cleanHow: "支持直接识别并清理 CacheClip 渲染缓存与优化媒体，绝不碰项目数据库")
+                                     cleanHow: "渲染和代理媒体仅显示占用。清理渲染请在达芬奇中使用「删除渲染缓存」。")
     static let jianying = CreativeApp("jianying", "剪映专业版", .video, short: "剪映", apps: ["com.lemon.lvpro", "剪映专业版", "VideoFusion-macOS"],
                                       roots: ["Movies/JianyingPro"],
                                       caches: ["Movies/JianyingPro/User Data/Cache",
@@ -411,6 +411,7 @@ struct CreativeApp: Hashable, Sendable, Identifiable {
 
     private static func resolveOwner(_ item: ScanItem) -> CreativeApp? {
         let path = item.url.path
+        if item.kind == .project, item.url.pathExtension.lowercased() == "fcpbundle" { return .finalCut }
         if item.name == "Render Files", path.contains(".fcpbundle/") { return .finalCut }
         if item.name == "CacheClip" { return .davinci }
         let home = AppHome.url.standardizedFileURL.path

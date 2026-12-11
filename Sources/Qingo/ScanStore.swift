@@ -1371,16 +1371,27 @@ final class ScanStore: ObservableObject {
     }
 
     /// Scans hidden AI dot-directories (`~/.claude`, `~/.codex`, `~/.gemini`, Hugging Face, LM Studio).
+    private var lastHiddenScanLibraries: [URL] = []
+
+    func refreshAIHiddenSpaceIfNeeded() {
+        if aiHiddenReport == nil || lastHiddenScanLibraries != EditorAppSpace.finalCutLibraries(from: shownItems) {
+            refreshAIHiddenSpace()
+        }
+    }
+
     func refreshAIHiddenSpace() {
         guard !isScanningAIHidden else { return }
         isScanningAIHidden = true
         let home = policy.home
+        let libraries = EditorAppSpace.finalCutLibraries(from: shownItems)
         Task.detached(priority: .utility) { [weak self] in
-            let report = AIHiddenSpaceScanner(home: home).scan()
+            let report = AIHiddenSpaceScanner(home: home, finalCutLibraries: libraries).scan()
             await MainActor.run {
                 guard let self else { return }
                 self.isScanningAIHidden = false
                 self.aiHiddenReport = report
+                self.lastHiddenScanLibraries = libraries
+                if self.destination == .devMaintenance { self.refreshAIHiddenSpaceIfNeeded() }
             }
         }
     }
@@ -1390,14 +1401,17 @@ final class ScanStore: ObservableObject {
         guard !findings.isEmpty, !isCleaningAIHidden else { return }
         isCleaningAIHidden = true
         let home = policy.home
+        let libraries = EditorAppSpace.finalCutLibraries(from: shownItems)
         Task.detached(priority: .userInitiated) { [weak self] in
-            let scanner = AIHiddenSpaceScanner(home: home)
+            let scanner = AIHiddenSpaceScanner(home: home, finalCutLibraries: libraries)
             let outcome = scanner.trashFindings(findings)
             let refreshed = scanner.scan()
             await MainActor.run {
                 guard let self else { return }
                 self.isCleaningAIHidden = false
                 self.aiHiddenReport = refreshed
+                self.lastHiddenScanLibraries = libraries
+                if self.destination == .devMaintenance { self.refreshAIHiddenSpaceIfNeeded() }
                 self.refreshDisplayVolumes()
                 self.reconciler.refreshUserBlackHoles()
                 if outcome.movedCount > 0 {

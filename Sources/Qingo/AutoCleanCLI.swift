@@ -269,18 +269,18 @@ enum AutoCleanCLI {
             totalFreed += removedBytes
         }
 
-        // 3. Deep L1 strictly-safe AIHiddenSpaceScanner findings (orphan logs, video render caches, stale >7d updaters, old Playwright)
+        // 3. Deep L1 strictly-safe AIHiddenSpaceScanner findings (orphan logs, stale >7d updaters, old Playwright)
         // NEVER touches personal chat history (.staleSessionOrMedia) or local LLM weights (.localModel).
         if mode == .deep {
             let hiddenScanner = AIHiddenSpaceScanner(home: canonicalHome)
             let hiddenReport = hiddenScanner.scan()
             let safeDeepFindings = hiddenReport.findings.filter { f in
                 switch f.tier {
-                case .orphanProjectLog, .videoRenderCache, .staleUpdaterOrCloud:
+                case .orphanProjectLog, .staleUpdaterOrCloud:
                     return true
                 case .localModel:
                     return f.toolID == "playwright"
-                case .staleSessionOrMedia:
+                case .staleSessionOrMedia, .videoRenderCache:
                     return false
                 }
             }

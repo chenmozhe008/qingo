@@ -32,7 +32,7 @@ struct AIHiddenSpaceScanner: Sendable {
             case .orphanProjectLog: "原项目已删 · 可放心清理"
             case .staleSessionOrMedia: "陈旧记录 · 按需勾选"
             case .localModel: "模型文件 · 删后可重下"
-            case .videoRenderCache: "渲染缓存 · 绝不碰原素材"
+            case .videoRenderCache: "仅显示占用 · 请在原应用中处理"
             case .staleUpdaterOrCloud: "可重建缓存 · 移至废纸篓"
             }
         }
@@ -70,12 +70,14 @@ struct AIHiddenSpaceScanner: Sendable {
 
     let home: URL
     let minItemBytes: Int64
+    let finalCutLibraries: [URL]
     let staleDays: Int
 
-    init(home: URL = AppHome.url, minItemBytes: Int64 = 5_000_000, staleDays: Int = 30) {
+    init(home: URL = AppHome.url, minItemBytes: Int64 = 5_000_000, staleDays: Int = 30, finalCutLibraries: [URL] = []) {
         self.home = CanonicalPath.url(home)
         self.minItemBytes = minItemBytes
         self.staleDays = staleDays
+        self.finalCutLibraries = finalCutLibraries
     }
 
     func scan(now: Date = Date()) -> Report {
@@ -406,28 +408,31 @@ struct AIHiddenSpaceScanner: Sendable {
         var out: [Finding] = []
         let fm = FileManager.default
         let movies = home.appending(path: "Movies")
-        if CanonicalPath.isDirect(movies),
-           let items = try? fm.contentsOfDirectory(at: movies, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            // Final Cut Pro libraries (*.fcpbundle) -> Render Files only (never touch Original Media!)
-            for lib in items where lib.pathExtension == "fcpbundle" && CanonicalPath.isDirect(lib) && isDirectory(lib) {
-                if let events = try? fm.contentsOfDirectory(at: lib, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                    for event in events where CanonicalPath.isDirect(event) && isDirectory(event) {
-                        let renderDir = event.appending(path: "Render Files")
-                        guard CanonicalPath.isDirect(renderDir), isDirectory(renderDir) else { continue }
-                        let bytes = FastSizeCalculator.allocatedBytes(of: renderDir)
-                        guard bytes >= minItemBytes else { continue }
-                        out.append(Finding(
-                            id: renderDir,
-                            url: renderDir,
-                            toolID: "fcp",
-                            toolName: "Final Cut Pro",
-                            title: "渲染文件 · \(lib.deletingPathExtension().lastPathComponent) / \(event.lastPathComponent)",
-                            detail: "FCP 自动生成的渲染预览缓存，关闭 Final Cut 后可安全移至废纸篓，不碰原始素材。",
-                            tier: .videoRenderCache,
-                            bytes: bytes,
-                            modified: modificationDate(of: renderDir)
-                        ))
-                    }
+        // Extra libraries come from the disk or folder the user has already chosen to scan.
+        let defaults = CanonicalPath.isDirect(movies)
+            ? (try? fm.contentsOfDirectory(at: movies, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            : []
+        let libraries = Set((defaults + finalCutLibraries).filter {
+            $0.pathExtension.lowercased() == "fcpbundle" && CanonicalPath.isDirect($0) && isDirectory($0)
+        }.map { CanonicalPath.url($0) })
+        for lib in libraries {
+            if let events = try? fm.contentsOfDirectory(at: lib, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                for event in events where CanonicalPath.isDirect(event) && isDirectory(event) {
+                    let renderDir = event.appending(path: "Render Files")
+                    guard CanonicalPath.isDirect(renderDir), isDirectory(renderDir) else { continue }
+                    let bytes = FastSizeCalculator.allocatedBytes(of: renderDir)
+                    guard bytes >= minItemBytes else { continue }
+                    out.append(Finding(
+                        id: renderDir,
+                        url: renderDir,
+                        toolID: "fcp",
+                        toolName: "Final Cut Pro",
+                        title: "渲染文件 · \(lib.deletingPathExtension().lastPathComponent) / \(event.lastPathComponent)",
+                        detail: "仅显示占用，请在 Final Cut Pro 中处理。",
+                        tier: .videoRenderCache,
+                        bytes: bytes,
+                        modified: modificationDate(of: renderDir)
+                    ))
                 }
             }
         }
@@ -444,7 +449,7 @@ struct AIHiddenSpaceScanner: Sendable {
                 toolID: "resolve",
                 toolName: "DaVinci Resolve",
                 title: "达芬奇 \(folderName)",
-                detail: "达芬奇渲染/代理媒体缓存，关闭达芬奇后可安全移至废纸篓，绝不碰项目库与原素材。",
+                detail: "仅显示占用，请在达芬奇中处理。",
                 tier: .videoRenderCache,
                 bytes: bytes,
                 modified: modificationDate(of: dir)
@@ -615,9 +620,6 @@ struct AIHiddenSpaceScanner: Sendable {
             home.appending(path: "Library/Application Support/Qoder/User/workspaceStorage/").path,
             home.appending(path: "Library/Application Support/Kiro/User/workspaceStorage/").path,
             home.appending(path: "Library/Application Support/Code/User/workspaceStorage/").path,
-            home.appending(path: "Movies/CacheClip").path,
-            home.appending(path: "Movies/OptimizedMedia").path,
-            home.appending(path: "Movies/ProxyMedia").path,
             home.appending(path: "Library/Caches/ms-playwright/").path,
             home.appending(path: "Library/Caches/").path,
             home.appending(path: "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/").path,
@@ -628,9 +630,10 @@ struct AIHiddenSpaceScanner: Sendable {
         var failed = 0
         for item in findings {
             let path = CanonicalPath.url(item.url).path
-            let isFCPRender = path.hasPrefix(home.appending(path: "Movies/").path) && path.hasSuffix("/Render Files")
-            let allowed = isFCPRender || allowedPrefixes.contains(where: { path.hasPrefix($0) })
-            guard CanonicalPath.isDirect(item.url), allowed, !path.hasSuffix("/memory") else {
+            let allowed = allowedPrefixes.contains(where: { path.hasPrefix($0) })
+            guard item.tier != .videoRenderCache, !CreativeApp.isReviewCache(item.url),
+                  !path.lowercased().split(separator: "/").contains(where: { $0.hasSuffix(".fcpbundle") }),
+                  CanonicalPath.isDirect(item.url), allowed, !path.hasSuffix("/memory") else {
                 failed += 1
                 continue
             }
