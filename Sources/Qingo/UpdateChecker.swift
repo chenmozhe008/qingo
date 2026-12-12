@@ -1,10 +1,26 @@
 import AppKit
 import CryptoKit
 
-/// Looks up the latest GitHub release at most once a day: the only time Qingo goes online. Reads the version and
+/// Checks GitHub on launch and every four hours while Qingo is running. Reads the version and
 /// the download, sends nothing about this Mac. Updating happens in the app: download with progress, check the file
 /// against GitHub's SHA-256 and the bundle's identity and signature, then swap the app and reopen it.
 /// A download made by the app itself carries no quarantine flag, so Gatekeeper does not stop the new version.
+enum UpdateCheckSchedule {
+    static let interval: Duration = .seconds(4 * 60 * 60)
+
+    @MainActor
+    static func run(
+        interval: Duration = Self.interval,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        check: () async -> Void
+    ) async {
+        while !Task.isCancelled {
+            await check()
+            do { try await sleep(interval) } catch { return }
+        }
+    }
+}
+
 @MainActor
 final class UpdateChecker: ObservableObject {
     struct Release: Equatable, Codable {
@@ -26,68 +42,89 @@ final class UpdateChecker: ObservableObject {
 
     @Published private(set) var available: Release?
     @Published private(set) var phase: Phase = .idle
+    private var automaticTask: Task<Void, Never>?
+    private var fetchTask: Task<Release?, Never>?
+
+    deinit { automaticTask?.cancel() }
+
     @Published var automatic = UserDefaults.standard.object(forKey: Keys.automatic) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(automatic, forKey: Keys.automatic)
-            if automatic { checkIfDue() } else { available = nil }
+            if automatic {
+                startAutomaticChecks()
+            } else {
+                automaticTask?.cancel()
+                automaticTask = nil
+                available = nil
+            }
         }
     }
 
     /// `QINGO_UPDATE_FEED=<url>` stands in for GitHub's answer (a file:// JSON in tests of the install flow).
-    private static var latestAPI: URL {
+    private nonisolated static var latestAPI: URL {
         ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"].flatMap(URL.init(string:))
             ?? URL(string: "https://api.github.com/repos/chenmozhe008/qingo/releases/latest")!
     }
 
     private enum Keys {
         static let automatic = "updateAutoCheck"
-        static let lastCheck = "updateLastCheck"
-        static let latest = "updateLatestRelease"
     }
 
-    /// On launch: use the answer from today's check, or ask GitHub if the last one is a day old.
-    func checkIfDue() {
-        // `QINGO_PRETEND_UPDATE=9.9.9` shows the notice without a release (screenshots).
+    func startAutomaticChecks() {
+        // Screenshot fixture never contacts GitHub.
         if let pretend = ProcessInfo.processInfo.environment["QINGO_PRETEND_UPDATE"] {
             available = Release(version: pretend, page: AppInfo.repository.appending(path: "releases/latest"),
                                 asset: nil, digest: nil, notes: [])
             return
         }
-        guard automatic, !AppHome.isDemo, Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let defaults = UserDefaults.standard
-        if let last = defaults.object(forKey: Keys.lastCheck) as? Date, Date().timeIntervalSince(last) < 86_400,
-           ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] == nil {
-            if let data = defaults.data(forKey: Keys.latest), let release = try? JSONDecoder().decode(Release.self, from: data) {
-                show(release)
+        guard automatic, automaticTask == nil, !AppHome.isDemo,
+              Bundle.main.bundleURL.pathExtension == "app" else { return }
+        automaticTask = Task { [weak self] in
+            await UpdateCheckSchedule.run {
+                guard let self, self.automatic else { return }
+                await self.check(automaticRequest: true)
             }
-            return
         }
-        Task { await check() }
     }
 
-    /// Asks GitHub now. Returns nil when offline or GitHub did not answer.
+    /// Manual checks run immediately. If a scheduled check is already fetching,
+    /// use its result instead of issuing a duplicate request.
     @discardableResult
-    func check() async -> Release? {
+    func check(automaticRequest: Bool = false) async -> Release? {
+        let task: Task<Release?, Never>
+        if let fetchTask {
+            task = fetchTask
+        } else {
+            let newTask = Task { [weak self] in
+                let result = await Self.fetchRelease()
+                self?.fetchTask = nil
+                return result
+            }
+            fetchTask = newTask
+            task = newTask
+        }
+        let release = await task.value
+        guard !Task.isCancelled, !automaticRequest || automatic else { return nil }
+        if let release {
+            show(release)
+            // The installer fixture only runs against an explicit test feed.
+            if ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] != nil,
+               ProcessInfo.processInfo.environment["QINGO_AUTO_INSTALL"] != nil,
+               let available { install(available) }
+        }
+        return release
+    }
+
+    private nonisolated static func fetchRelease() async -> Release? {
         var request = URLRequest(url: Self.latestAPI, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let release: Release
         if let (data, response) = try? await Self.fetchGitHubData(request),
            (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-           let parsed = Self.parse(data) {
-            release = parsed
-        } else if ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] == nil,
-                  let fallback = await Self.checkReleasePage() {
-            release = fallback
-        } else {
-            return nil
+           let release = Self.parse(data) {
+            return release
         }
-        let defaults = UserDefaults.standard
-        defaults.set(Date(), forKey: Keys.lastCheck)
-        defaults.set(try? JSONEncoder().encode(release), forKey: Keys.latest)
-        show(release)
-        // `QINGO_AUTO_INSTALL=1` (tests only, with QINGO_UPDATE_FEED): install without the confirmation dialog.
-        if ProcessInfo.processInfo.environment["QINGO_AUTO_INSTALL"] != nil, let available { install(available) }
-        return release
+        guard ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] == nil else { return nil }
+        return await Self.checkReleasePage()
     }
 
     /// 先按系统设置走，失败或被限流时直连再试一次：代理节点多人共用，GitHub 匿名额度经常用完

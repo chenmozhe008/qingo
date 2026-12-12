@@ -482,7 +482,7 @@ final class ScanStore: ObservableObject {
         loadLastResult()
         uninstaller.showCachedList()
         SpaceAlert.sync()
-        updates.checkIfDue()
+        updates.startAutomaticChecks()
         startTrashSentinel()
         if hasHistory {
             reconciler.refreshUserBlackHoles()
