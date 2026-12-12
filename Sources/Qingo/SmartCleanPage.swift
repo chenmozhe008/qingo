@@ -1088,6 +1088,12 @@ struct SmartCleanHomeView: View {
                 .padding(.top, 16)
 
             }
+            if let failure = store.deferredOrphanFailures.first {
+                let count = store.deferredOrphanFailures.count
+                Label(count == 1 ? "\(failure.name)：\(failure.reason)" : "\(count) 项残留暂不可一键清理；\(failure.name)：\(failure.reason)",
+                      systemImage: "exclamationmark.circle")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).padding(.top, 8)
+            }
             runtimeSpaceDetails
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1899,6 +1905,9 @@ struct SmartCleanHomeView: View {
                     }
                 }
                 Spacer()
+                if report.movedCount > 0 {
+                    Button("打开废纸篓") { store.openTrash() }.buttonStyle(ResultActionButtonStyle())
+                }
                 if !store.undoable.isEmpty {
                     Button(store.isPurging ? "正在删除…" : "永久删除本次项目") { store.purgeLastTrashed() }
                         .buttonStyle(ResultActionButtonStyle())

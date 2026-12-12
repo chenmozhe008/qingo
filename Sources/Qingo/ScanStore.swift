@@ -743,8 +743,21 @@ final class ScanStore: ObservableObject {
         Self.cleanupSum(selectedCacheItems)
     }
 
+    @Published private(set) var deferredOrphanFailures: [CleanupReport.Failure] = []
+    private var lastOrphanTrashDestinations: [URL] = []
+
+    nonisolated static func eligibleSmartOrphans(_ groups: [OrphanGroup], blockedPaths: Set<String>) -> [OrphanGroup] {
+        groups.compactMap { group in
+            guard !SensitiveApps.matches(group.id) else { return nil }
+            let traces = group.traces.filter { !blockedPaths.contains($0.url.path) }
+            let eligible = OrphanGroup(id: group.id, traces: traces)
+            return eligible.bytes > 0 ? eligible : nil
+        }
+    }
+
     var safeOrphanGroups: [OrphanGroup] {
-        (uninstaller.orphans ?? []).filter { !SensitiveApps.matches($0.id) && $0.bytes > 0 }
+        Self.eligibleSmartOrphans(uninstaller.orphans ?? [],
+                                  blockedPaths: Set(deferredOrphanFailures.map { $0.id.path }))
     }
 
     var safeOrphanBytes: Int64 {
@@ -781,6 +794,7 @@ final class ScanStore: ObservableObject {
         message = nil
         cleanupReport = nil
         failureReasons = [:]
+        lastOrphanTrashDestinations = []
         undoable = []
 
         if !orphanTraces.isEmpty {
@@ -844,6 +858,8 @@ final class ScanStore: ObservableObject {
             }
 
             var orphanMovedPaths: Set<String> = []
+            var orphanGonePaths: Set<String> = []
+            var orphanTrashDestinations: [URL] = []
             var orphanMovedEntries: [(url: URL, bytes: Int64)] = []
             var orphanMovedBytes: Int64 = 0
             var orphanFailures: [CleanupReport.Failure] = []
@@ -857,12 +873,15 @@ final class ScanStore: ObservableObject {
                         self?.cleaningCurrentBytes = traceBytes
                     }
                     do {
-                        _ = try installerService.moveTrace(trace, of: nil)
+                        let destination = try installerService.moveTrace(trace, of: nil)
+                        if destination != trace.url { orphanTrashDestinations.append(destination) }
                         orphanMovedPaths.insert(trace.url.path)
                         orphanMovedEntries.append((trace.url, traceBytes))
                         let add = orphanMovedBytes.addingReportingOverflow(traceBytes)
                         orphanMovedBytes = add.overflow ? Int64.max : add.partialValue
                         await MainActor.run { self?.recordCleanedItem(name: traceName, bytes: traceBytes, movedToTrash: true) }
+                    } catch TrashError.gone {
+                        orphanGonePaths.insert(trace.url.path)
                     } catch {
                         orphanFailures.append(
                             CleanupReport.Failure(
@@ -882,7 +901,9 @@ final class ScanStore: ObservableObject {
                 self.cleaningCurrentItem = ""
                 self.cleaningCurrentBytes = 0
                 if !orphanTraces.isEmpty {
-                    self.uninstaller.applyRemovedOrphans(movedPaths: orphanMovedPaths)
+                    self.uninstaller.applyRemovedOrphans(movedPaths: orphanMovedPaths.union(orphanGonePaths))
+                    self.deferredOrphanFailures.append(contentsOf: orphanFailures)
+                    self.lastOrphanTrashDestinations = orphanTrashDestinations
                 }
 
                 let removedIDs = Set(purgeOutcome.purgedIDs + purgeOutcome.gone + moveOutcome.moved.map(\.item.id) + moveOutcome.gone)
@@ -912,7 +933,7 @@ final class ScanStore: ObservableObject {
                 self.refreshDisplayVolumes()
                 let totalPurged = purgeOutcome.purgedCount
                 let totalMoved = moveOutcome.moved.count + orphanMovedEntries.count
-                let totalGone = purgeOutcome.gone.count + moveOutcome.gone.count
+                let totalGone = purgeOutcome.gone.count + moveOutcome.gone.count + orphanGonePaths.count
                 if totalPurged == 0 && totalMoved == 0 && allFailures.isEmpty {
                     self.message = "所选项目已不存在，已从列表中移除"
                 } else {
@@ -1199,6 +1220,7 @@ final class ScanStore: ObservableObject {
         message = nil
         cleanupReport = nil
         failureReasons = [:]
+        lastOrphanTrashDestinations = []
         undoable = []
         isScanning = false
         progress = ScanProgress(scannedCount: 0, currentFolder: "")
@@ -1548,6 +1570,7 @@ final class ScanStore: ObservableObject {
             cleanupReport = nil
         }
         failureReasons = [:]
+        lastOrphanTrashDestinations = []
         undoable = []
         let thisScan = UUID()
         scanID = thisScan
@@ -1746,6 +1769,7 @@ final class ScanStore: ObservableObject {
                             cloud: bundle.cloudItems,
                             snapshots: bundle.snapshots
                         )
+                        self.deferredOrphanFailures = []
                         self.uninstaller.applyUnifiedOrphans(
                             apps: bundle.installedApps,
                             orphans: bundle.orphans,
@@ -1983,6 +2007,7 @@ final class ScanStore: ObservableObject {
                                       extraProtected: policy.extraProtectedRoots + ignoredPaths.map { URL(fileURLWithPath: $0) })
         let bytesByName = Dictionary(items.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
         failureReasons = [:]
+        lastOrphanTrashDestinations = []
         undoable = []
         Task.detached(priority: .userInitiated) { [weak self] in
             let outcome = await TrashService.purgeAll(
@@ -2041,6 +2066,7 @@ final class ScanStore: ObservableObject {
                                       extraProtected: policy.extraProtectedRoots + ignoredPaths.map { URL(fileURLWithPath: $0) })
         let bytesByName = Dictionary(items.map { ($0.name, $0.cleanupBytes) }, uniquingKeysWith: { first, _ in first })
         failureReasons = [:]
+        lastOrphanTrashDestinations = []
         undoable = []
         Task.detached(priority: .userInitiated) { [weak self] in
             let outcome = await TrashService.moveAll(
@@ -2096,6 +2122,7 @@ final class ScanStore: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.isRestoring = false
+                self.lastOrphanTrashDestinations = []
                 self.undoable = []
                 self.cleanupReport = nil
                 self.updateResult(removing: [], adding: restored)
@@ -2161,7 +2188,7 @@ final class ScanStore: ObservableObject {
 
     func openTrash() {
         let homeTrash = policy.home.appending(path: ".Trash")
-        let confirmed = undoable.map(\.trashed).filter { FileManager.default.fileExists(atPath: $0.path) }
+        let confirmed = (undoable.map(\.trashed) + lastOrphanTrashDestinations).filter { FileManager.default.fileExists(atPath: $0.path) }
         if confirmed.isEmpty {
             NSWorkspace.shared.open(homeTrash)
         } else {

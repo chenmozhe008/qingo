@@ -560,8 +560,12 @@ struct AppUninstaller: Sendable {
         }
         guard trace.kind != .app, isAllowedTrace(trace.url) else { throw TrashError.notEligible }
         var info = stat()
-        guard lstat(trace.url.path, &info) == 0,
-              FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)) == trace.identity else { throw TrashError.changed }
+        guard lstat(trace.url.path, &info) == 0 else {
+            let code = errno
+            if code == ENOENT { throw TrashError.gone }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        guard FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)) == trace.identity else { throw TrashError.changed }
         try TrashService.ensureUnused(trace.url, isDirectory: trace.isDirectory)
         var resulting: NSURL?
         try FileManager.default.trashItem(at: trace.url, resultingItemURL: &resulting)

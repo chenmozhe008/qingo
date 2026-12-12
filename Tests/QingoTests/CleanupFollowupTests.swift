@@ -3,6 +3,31 @@ import Testing
 @testable import Qingo
 
 struct CleanupFollowupTests {
+    @Test func smartOrphansLeaveBlockedRowsOutOfTheOneClickTotalUntilReassessment() {
+        let a = AppTrace(id: URL(fileURLWithPath: "/tmp/synthetic-a"), kind: .caches, bytes: 168_000,
+                         identity: FileIdentity(device: 1, inode: 2), isDirectory: false)
+        let b = AppTrace(id: URL(fileURLWithPath: "/tmp/synthetic-b"), kind: .logs, bytes: 32,
+                         identity: FileIdentity(device: 1, inode: 3), isDirectory: false)
+        let groups = [OrphanGroup(id: "dev.fixture.stale", traces: [a]), OrphanGroup(id: "dev.fixture.mixed", traces: [a, b])]
+        let deferred = ScanStore.eligibleSmartOrphans(groups, blockedPaths: [a.url.path])
+        #expect(deferred.map(\.id) == ["dev.fixture.mixed"])
+        #expect(deferred.map(\.bytes) == [32])
+        #expect(ScanStore.eligibleSmartOrphans(groups, blockedPaths: []).count == 2)
+    }
+
+    @Test func orphanMoveDistinguishesMissingAndChangedWithoutTouchingAnyRealFile() throws {
+        try withHome { home in
+            let url = home.appending(path: "Library/Caches/dev.fixture.stale")
+            let trace = AppTrace(id: url, kind: .caches, bytes: 168_000,
+                                 identity: FileIdentity(device: 0, inode: 0), isDirectory: false)
+            let service = AppUninstaller(policy: SafetyPolicy(home: home))
+            #expect(throws: TrashError.gone) { try service.moveTrace(trace) }
+            try file(url, Data([1, 2, 3]))
+            #expect(throws: TrashError.changed) { try service.moveTrace(trace) }
+            #expect(try Data(contentsOf: url) == Data([1, 2, 3]))
+        }
+    }
+
     @Test func swapDetailsStartAtFiveDecimalGigabytes() {
         #expect(!SmartCleanHomeView.showsSwapDetails(0))
         #expect(!SmartCleanHomeView.showsSwapDetails(4_999_999_999))
