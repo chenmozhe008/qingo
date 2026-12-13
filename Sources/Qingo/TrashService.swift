@@ -8,6 +8,12 @@ struct TrashService {
 
     /// Shared pre-deletion verification for both `moveToTrash` and `directPurge`.
     private func validateDeletionTarget(_ item: ScanItem, allowDecided: Bool, validate: () throws -> Void = {}) throws -> URL {
+        if let stamp = item.swiftModuleStamp {
+            guard allowDecided, item.canTrash, item.kind == .cache else { throw TrashError.notEligible }
+            try validate()
+            try SwiftModuleProbe(policy: policy).verify(item.url, stamp: stamp, identity: item.identity)
+            return item.url
+        }
         let versions = ToolVersions(home: policy.home)
         let tool = item.kind == .cache && item.canTrash ? versions.tool(for: item.url) : nil
         let url = item.url

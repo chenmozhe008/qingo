@@ -13,11 +13,14 @@ final class ScanStore: ObservableObject {
             // Include small items once their combined size meets the display threshold.
             let ignored = Set(ignoredPaths.map { CanonicalPath.url(URL(fileURLWithPath: $0)).path })
             let visible = result?.items.filter { item in
+                // A saved result from a prior policy cannot re-enable a now-protected cleanup row.
+                if item.canTrash && policy.isProtected(item.url) { return false }
                 let path = item.url.path
                 return !ignored.contains {
                     path == $0 || path.hasPrefix($0 + "/") || (item.canTrash && $0.hasPrefix(path + "/"))
                 }
             } ?? []
+            currentScanPaths = Set((result?.items ?? []).lazy.map { $0.url.path })
             let smallCaches = Self.cleanupSum(visible.filter { $0.canTrash && $0.cleanupBytes < minShownBytes })
             shownItems = smallCaches >= minShownBytes ? visible : visible.filter { !$0.canTrash || $0.cleanupBytes >= minShownBytes }
             // Sidebar, cards and list all ask per category on every redraw; sort items once per result.
@@ -68,6 +71,7 @@ final class ScanStore: ObservableObject {
     /// Small caches are included when they add up to at least this size.
     var minShownBytes: Int64 = 1_000_000
     private(set) var shownItems: [ScanItem] = []
+    private var currentScanPaths = Set<String>()
     private var itemsByCategory: [ItemFilter: [ScanItem]] = [:]
     /// Items the user may delete after confirming, with what deleting costs (see `SafetyPolicy.decisionNote`).
     @Published private(set) var decisionNotes: [URL: String] = [:]
@@ -610,7 +614,9 @@ final class ScanStore: ObservableObject {
 
     /// Regenerable caches available for "全选" and the one-click total.
     var eligibleItems: [ScanItem] {
-        shownItems.filter { $0.kind == .cache && $0.canTrash && deferredBrowsers[$0.id] == nil }
+        let blocked = Set(deferredOrphanFailures.map { $0.id.path })
+        return shownItems.filter { $0.kind == .cache && $0.canTrash && deferredBrowsers[$0.id] == nil
+            && !blocked.contains($0.url.path) }
     }
 
     func isDecidable(_ item: ScanItem) -> Bool { decisionNotes[item.id] != nil }
@@ -752,17 +758,38 @@ final class ScanStore: ObservableObject {
         }
     }
 
-    var safeOrphanGroups: [OrphanGroup] {
-        let selected = (uninstaller.orphans ?? []).filter { uninstaller.pickedOrphans.contains($0.id) }
-        let blocked = Set(deferredOrphanFailures.map { $0.id.path })
-        let candidates = Self.eligibleSmartOrphans(selected, blockedPaths: blocked)
-        return candidates.filter { group in
+    /// The normal cache scan owns any overlapping path, even a small, deferred or unchecked row.
+    /// Ignore and failure decisions must be applied BEFORE sizing the remaining small groups.
+    nonisolated static func oneClickOrphans(_ groups: [OrphanGroup], blockedPaths: Set<String>,
+                                            ignoredPaths: Set<String>, minimum: Int64) -> [OrphanGroup] {
+        let candidates = eligibleSmartOrphans(groups, blockedPaths: blockedPaths).filter { group in
             !group.traces.contains { trace in
                 ignoredPaths.contains { ignored in
                     trace.url.path == ignored || trace.url.path.hasPrefix(ignored + "/") || ignored.hasPrefix(trace.url.path + "/")
                 }
             }
         }
+        // Like shownItems, don't prompt for a tiny tail. Manual leftover review still sees every row.
+        let small = candidates.lazy.map(\.bytes).filter { $0 < minimum }.reduce(Int64(0)) { sum, bytes in
+            let next = sum.addingReportingOverflow(bytes)
+            return next.overflow ? Int64.max : next.partialValue
+        }
+        return small >= minimum ? candidates : candidates.filter { $0.bytes >= minimum }
+    }
+
+    nonisolated static func unresolvedOrphanFailures(_ failures: [CleanupReport.Failure],
+                                                     in groups: [OrphanGroup]) -> [CleanupReport.Failure] {
+        guard !failures.isEmpty else { return [] }
+        var paths = Set(groups.flatMap(\.traces).map { $0.url.path })
+        return failures.filter { paths.remove($0.id.path) != nil }
+    }
+
+    var safeOrphanGroups: [OrphanGroup] {
+        let selected = (uninstaller.orphans ?? []).filter { uninstaller.pickedOrphans.contains($0.id) }
+        guard !selected.isEmpty else { return [] }
+        var blocked = currentScanPaths
+        blocked.formUnion(deferredOrphanFailures.lazy.map { $0.id.path })
+        return Self.oneClickOrphans(selected, blockedPaths: blocked, ignoredPaths: ignoredPaths, minimum: minShownBytes)
     }
 
     var safeOrphanBytes: Int64 {
@@ -1019,7 +1046,7 @@ final class ScanStore: ObservableObject {
 
     @Published var spaceTab: SpaceTab = .map
 
-    lazy var spaceLens = SpaceLensStore(home: policy.home, policy: policy)
+    lazy var spaceLens = SpaceLensStore(home: policy.home, policy: policy) { [weak self] in self?.ignoredPaths }
     lazy var reconciler = ReconcilerStore(policy: policy) { [weak self] in
         self?.refreshDisplayVolumes()
     }
@@ -1660,10 +1687,22 @@ final class ScanStore: ObservableObject {
                     }
                     let isRealHome = (scanPolicy.home.path == realHomePath) && !AppHome.isDemo
                     let cliProbes = isRealHome ? CLICleanerAdapters(home: scanPolicy.home).probeAll().filter(\.available) : []
+                    let scratchPolicy = SafetyPolicy(home: scanPolicy.home, extraProtected: scanPolicy.extraProtectedRoots
+                        + ignoredSnap.map { URL(fileURLWithPath: $0) })
+                    let modules = SwiftModuleProbe(policy: scratchPolicy).scan(reviewRoot: devRoot)
+                    let moduleRows = modules.map { module in
+                        ScanItem(id: module.url, url: module.url, kind: module.canMove ? .cache : .review,
+                            risk: module.canMove ? .b : .c, bytes: module.logical,
+                            note: module.canMove ? "Swift 临时编译缓存，已静置至少 14 天。仅移到废纸篓，下次构建时重建。"
+                                : "近期使用、存在锁文件或非本机临时位置。仅显示占用，不会清理。",
+                            canTrash: module.canMove, identity: module.identity, modified: module.latest,
+                            allocatedBytes: module.allocated, swiftModuleStamp: module.stamp)
+                    }
                     let devArtifactBytes = scannedDev?.projects.reduce(Int64(0)) { $0 + $1.bytes } ?? 0
                     let cliBytes = cliProbes.compactMap(\.estimatedBytes).reduce(Int64(0), +)
                     let devLabel = devArtifactBytes + cliBytes > 0 ? ByteFormat.string(devArtifactBytes + cliBytes) : (cliProbes.isEmpty ? "已检查" : "\(cliProbes.count) 项工具可清理")
-                    markModule("devAI", .done(devLabel, accent: devArtifactBytes + cliBytes > 0))
+                    let moduleNote = moduleRows.isEmpty ? "" : " · Swift 模块占用 " + ByteFormat.string(Self.cleanupSum(moduleRows))
+                    markModule("devAI", .done(devLabel + moduleNote, accent: devArtifactBytes + cliBytes > 0))
 
                     // 4. Full-Home Large Files, Installers, Duplicates & iCloud Local Copies
                     markModule("clutter", .running("正在全盘遍历大文件与重复文件…"))
@@ -1711,6 +1750,14 @@ final class ScanStore: ObservableObject {
                                 mergedItems.append(artifact)
                             }
                         }
+                    }
+                    // Never count an already covered project or leaf a second time.
+                    for row in moduleRows {
+                        let p = row.url.path
+                        guard !mergedPaths.contains(where: { $0 == p || p.hasPrefix($0 + "/") || $0.hasPrefix(p + "/") })
+                        else { continue }
+                        mergedItems.append(row)
+                        mergedPaths.insert(p)
                     }
                     mergedItems.sort { $0.bytes > $1.bytes }
                     full = ScanResult(
@@ -1775,7 +1822,10 @@ final class ScanStore: ObservableObject {
                             cloud: bundle.cloudItems,
                             snapshots: bundle.snapshots
                         )
-                        self.deferredOrphanFailures = []
+                        // A rescan is not a successful retry. Keep deferring the same remaining paths this session.
+                        if !self.uninstaller.isWorking {
+                            self.deferredOrphanFailures = Self.unresolvedOrphanFailures(self.deferredOrphanFailures, in: bundle.orphans)
+                        }
                         self.uninstaller.applyUnifiedOrphans(
                             apps: bundle.installedApps,
                             orphans: bundle.orphans,

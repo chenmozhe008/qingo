@@ -298,8 +298,11 @@ struct CleanupEngineTests {
         let libEntry = FastSizeCalculator.ChildEntry(url: home.appending(path: "Library"), name: "Library", isDirectory: true, bytes: 1000)
         let normalEntry = FastSizeCalculator.ChildEntry(url: home.appending(path: "Downloads/movie.mp4"), name: "movie.mp4", isDirectory: false, bytes: 1000)
 
-        #expect(!store.canOfferTrash(for: libEntry))
-        #expect(store.canOfferTrash(for: normalEntry))
+        try writeFile(libEntry.url.appending(path: "fixture"), bytes: 8192)
+        #expect(!store.canOfferTrash(for: FastSizeCalculator.measuredChild(libEntry)))
+        #expect(!store.canOfferTrash(for: normalEntry))
+        try writeFile(normalEntry.url, bytes: 8192)
+        #expect(store.canOfferTrash(for: FastSizeCalculator.measuredChild(normalEntry)))
         #expect(SpaceLensStore.semanticTitle(for: home.appending(path: "Downloads"), home: home) == "下载")
     }
 

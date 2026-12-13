@@ -206,7 +206,6 @@ struct SafetyPolicy: Sendable {
             return "应用缓存，下次使用时自动重建。"
         }
         let directCaches = [
-            ("Library/Developer/Xcode/DerivedData", "Xcode 的构建缓存和索引，下次打开项目时会重新生成。"),
             (".cache/pip", "pip 的包缓存，下次安装依赖时可能需要重新下载。"),
             (".npm/_cacache", "npm 的包缓存，下次安装依赖时可能需要重新下载。"),
             ("Library/Application Support/Notion/Partitions/notion/Cache", "Notion 的浏览器缓存，下次打开时自动重建。"),
@@ -257,7 +256,8 @@ struct SafetyPolicy: Sendable {
     /// Stricter whitelist for irreversible direct deletion (`TrashService.directPurge`, bypassing Trash).
     /// Project-level build artifacts matched by folder name stay on the reversible Trash path.
     func isDirectPurgeEligible(_ item: ScanItem) -> Bool {
-        guard item.kind == .cache, item.canTrash, decisionNote(for: item) == nil else { return false }
+        guard item.swiftModuleStamp == nil, item.kind == .cache, item.canTrash,
+              decisionNote(for: item) == nil else { return false }
         let url = CanonicalPath.url(item.url)
         guard !isProtected(url), !hasProtectedDescendant(url) else { return false }
         let name = url.lastPathComponent
@@ -277,7 +277,7 @@ struct SafetyPolicy: Sendable {
         let cacheChildren = ((try? FileManager.default.contentsOfDirectory(at: libraryCaches, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
             .flatMap(updateStaging.splitCacheRoot)
         let extra = [
-            ".cache/pip", ".npm/_cacache", "Library/Developer/Xcode/DerivedData",
+            ".cache/pip", ".npm/_cacache",
             "Library/iTunes/iPhone Software Updates", "Library/iTunes/iPad Software Updates", "Library/iTunes/iPod Software Updates",
             "Library/Application Support/Notion/Partitions/notion/Cache",
             "Library/Application Support/Notion/Partitions/notion/Code Cache",
@@ -319,7 +319,7 @@ struct SafetyPolicy: Sendable {
         if ElectronCaches.cacheDescription(for: url, home: home) != nil {
             return .a
         }
-        if relative.hasPrefix(".cache/") || relative == ".npm/_cacache" || relative == "Library/Developer/Xcode/DerivedData" ||
+        if relative.hasPrefix(".cache/") || relative == ".npm/_cacache" ||
             relative == "Library/Caches/Homebrew" ||
             relative.hasPrefix("Library/Application Support/Adobe/Common/") ||
             relative.hasPrefix("Library/Caches/Adobe/After Effects/") {

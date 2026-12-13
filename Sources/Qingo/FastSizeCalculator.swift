@@ -21,6 +21,7 @@ enum FastSizeCalculator {
         let isDirectory: Bool
         let bytes: Int64
         var isMeasuring: Bool = false
+        var trashIdentity: SpaceLensIdentity?
         var id: URL { url }
     }
 
@@ -49,6 +50,16 @@ enum FastSizeCalculator {
         measure(url).allocated
     }
 
+    /// Keep the listing readable even if a row cannot be safely moved.
+    static func measuredChild(_ item: ChildEntry) -> ChildEntry {
+        let before = SpaceLensIdentity.read(item.url, isDirectory: item.isDirectory)
+        let summary = measure(item.url)
+        let stable = summary.unreadableCount == 0 && !Task.isCancelled && before != nil
+            && before == SpaceLensIdentity.read(item.url, isDirectory: item.isDirectory)
+        return ChildEntry(url: item.url, name: item.name, isDirectory: item.isDirectory,
+                          bytes: summary.allocated, trashIdentity: stable ? before : nil)
+    }
+
     /// Measures immediate children of `directory` concurrently for interactive Space Lens drill-down.
     static func directChildrenSizes(of directory: URL) async -> [ChildEntry] {
         let entries = listImmediateChildren(of: directory)
@@ -56,8 +67,7 @@ enum FastSizeCalculator {
             for item in entries {
                 group.addTask {
                     if Task.isCancelled { return nil }
-                    let size = measure(item.url).allocated
-                    return ChildEntry(url: item.url, name: item.name, isDirectory: item.isDirectory, bytes: size, isMeasuring: false)
+                    return measuredChild(item)
                 }
             }
             var measured: [ChildEntry] = []
@@ -105,8 +115,7 @@ enum FastSizeCalculator {
                         nextIndex += 1
                         group.addTask {
                             if Task.isCancelled { return nil }
-                            let size = measure(item.url).allocated
-                            return ChildEntry(url: item.url, name: item.name, isDirectory: item.isDirectory, bytes: size, isMeasuring: false)
+                            return measuredChild(item)
                         }
                     }
                     for _ in 0..<min(limit, entries.count) {
@@ -159,7 +168,8 @@ enum FastSizeCalculator {
         while true {
             if Task.isCancelled { return }
             let count = getattrlistbulk(fd, &attrList, buffer, bufferSize, 0)
-            if count <= 0 { break }
+            if count < 0 { summary.unreadableCount += 1; break }
+            if count == 0 { break }
 
             var cursor = buffer
             for _ in 0..<count {

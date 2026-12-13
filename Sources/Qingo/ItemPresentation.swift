@@ -34,6 +34,7 @@ enum ItemPresentation {
         "Homebrew": ("Homebrew 下载", "mug.fill"),
         "org.swift.swiftpm": ("Swift 包缓存", "swift"),
         ".build": ("Swift 构建产物", "swift"),
+        "ModuleCache": ("Swift 模块缓存", "swift"),
         "__pycache__": ("Python 缓存", "chevron.left.forwardslash.chevron.right"),
         ".pytest_cache": ("pytest 缓存", "chevron.left.forwardslash.chevron.right"),
         ".mypy_cache": ("mypy 缓存", "chevron.left.forwardslash.chevron.right"),

@@ -38,6 +38,8 @@ struct ScanItem: Identifiable, Codable, Sendable {
     var modified: Date? = nil
     /// The file system’s block count, when recorded. Shared APFS extents can still overlap.
     var allocatedBytes: Int64? = nil
+    /// Only a measured SwiftPM module leaf can be reviewed for a reversible move.
+    var swiftModuleStamp: String? = nil
 
     var cleanupBytes: Int64 { allocatedBytes ?? bytes }
     var name: String { url.lastPathComponent }

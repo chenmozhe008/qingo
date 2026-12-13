@@ -165,14 +165,17 @@ struct StorageToolsTests {
             let safeEntry = FastSizeCalculator.ChildEntry(url: safeDir, name: "OldStuff", isDirectory: true, bytes: 1024, isMeasuring: false)
             let libEntry = FastSizeCalculator.ChildEntry(url: libDir, name: "Library", isDirectory: true, bytes: 4096, isMeasuring: false)
 
-            lens.toggleCollector(libEntry)
+            try Data(repeating: 1, count: 8192).write(to: safeDir.appending(path: "fixture"))
+            try Data(repeating: 1, count: 8192).write(to: libDir.appending(path: "fixture"))
+            let safe = FastSizeCalculator.measuredChild(safeEntry)
+            lens.toggleCollector(FastSizeCalculator.measuredChild(libEntry))
             #expect(lens.collector.isEmpty)
 
-            lens.toggleCollector(safeEntry)
+            lens.toggleCollector(safe)
             #expect(lens.collector.count == 1)
-            #expect(lens.collectorBytes == 1024)
+            #expect(lens.collectorBytes == safe.bytes)
 
-            lens.toggleCollector(safeEntry)
+            lens.toggleCollector(safe)
             #expect(lens.collector.isEmpty)
         }
     }

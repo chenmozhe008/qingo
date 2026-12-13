@@ -55,10 +55,8 @@ final class SpaceLensStore: ObservableObject {
         var removedIDs: Set<URL> = []
         var failed = 0
         for entry in items {
-            guard canOfferTrash(for: entry) else { failed += 1; continue }
             do {
-                var resulting: NSURL?
-                try FileManager.default.trashItem(at: entry.url, resultingItemURL: &resulting)
+                try moveReviewedItem(entry)
                 movedLog.append((entry.url, entry.bytes))
                 removedIDs.insert(entry.id)
             } catch {
@@ -80,7 +78,11 @@ final class SpaceLensStore: ObservableObject {
     let policy: SafetyPolicy
     private var loadTask: Task<Void, Never>?
 
-    init(home: URL = AppHome.url, policy: SafetyPolicy = SafetyPolicy()) {
+    private let ignoredPaths: @MainActor () -> Set<String>?
+
+    init(home: URL = AppHome.url, policy: SafetyPolicy = SafetyPolicy(),
+         ignoredPaths: @escaping @MainActor () -> Set<String>? = { [] }) {
+        self.ignoredPaths = ignoredPaths
         self.rootHome = CanonicalPath.url(home)
         self.currentDirectory = self.rootHome
         self.policy = policy
@@ -151,27 +153,43 @@ final class SpaceLensStore: ObservableObject {
     }
 
     func canOfferTrash(for entry: FastSizeCalculator.ChildEntry) -> Bool {
-        guard !policy.isProtected(entry.url), !policy.hasProtectedDescendant(entry.url) else { return false }
-        let path = CanonicalPath.url(entry.url).path
+        guard !entry.isMeasuring, entry.trashIdentity != nil else { return false }
+        let path = entry.url.path
         // Never allow trashing top-level system or home-critical directories directly from Space Lens.
         let forbidden = [
             rootHome.path,
             rootHome.appending(path: "Library").path,
             rootHome.appending(path: "Applications").path,
-            "/Applications", "/Library", "/System", "/Users"
+            "/", "/Applications", "/Library", "/System", "/Users", "/Volumes"
         ]
-        return !forbidden.contains(path)
+        let protected = forbidden.contains(path) || policy.isProtected(entry.url)
+            || policy.hasProtectedDescendant(entry.url)
+            || Self.explanation(for: entry, home: rootHome, policy: policy)?.safety == .protect
+        return SpaceLensTrashGuard.allows(entry, protected: protected, ignored: ignoredPaths())
+    }
+
+    /// The same last check for the single-item alert and each individual item in the basket.
+    func validatedTrashTarget(_ entry: FastSizeCalculator.ChildEntry) -> URL? {
+        guard canOfferTrash(for: entry), let original = entry.trashIdentity,
+              let fresh = SpaceLensIdentity.read(entry.url, isDirectory: entry.isDirectory),
+              fresh == original else { return nil }
+        return entry.url
+    }
+
+    private enum ReviewError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "项目受保护、无法核实或已变化，请重新查看。" }
+    }
+
+    private func moveReviewedItem(_ entry: FastSizeCalculator.ChildEntry) throws {
+        guard let target = validatedTrashTarget(entry) else { throw ReviewError.unavailable }
+        try FileManager.default.trashItem(at: target, resultingItemURL: nil)
     }
 
     func trashConfirmed(_ entry: FastSizeCalculator.ChildEntry) {
         pendingTrash = nil
-        guard canOfferTrash(for: entry) else {
-            message = "受保护路径无法直接移到废纸篓。"
-            return
-        }
         do {
-            var resulting: NSURL?
-            try FileManager.default.trashItem(at: entry.url, resultingItemURL: &resulting)
+            try moveReviewedItem(entry)
             entries.removeAll { $0.id == entry.id }
             let trashedPath = CanonicalPath.url(entry.url).path
             collector.removeAll { item in
@@ -300,7 +318,7 @@ final class SpaceLensStore: ObservableObject {
         case "developer":
             return EntryExplanation(title: "Xcode 与模拟器数据（Developer）", safety: .caution,
                                     purpose: "存放 DerivedData、iOS 模拟器镜像与设备调试符号。",
-                                    impact: "DerivedData 与旧版本模拟器可安全清理，重建仅需重新编译或下载。")
+                                    impact: "DerivedData 可能包含文档归档和源码副本，请在 Xcode 中核对。")
         case "downloads":
             return EntryExplanation(title: "下载文件夹（Downloads）", safety: .caution,
                                     purpose: "浏览器与下载工具保存的安装包（DMG/PKG）、压缩包和临时文件。",
@@ -656,8 +674,8 @@ struct SpaceLensInlineView: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
-                                .opacity(canTrash && (hovered || inBasket) ? 1 : 0)
-                                .allowsHitTesting(canTrash && (hovered || inBasket))
+                                .opacity(inBasket || (canTrash && hovered) ? 1 : 0)
+                                .allowsHitTesting(inBasket || (canTrash && hovered))
                                 .help(inBasket ? "从批量删除清单移除" : "加入批量删除清单，稍后统一移到废纸篓")
 
                                 Button("移到废纸篓", systemImage: "trash") {

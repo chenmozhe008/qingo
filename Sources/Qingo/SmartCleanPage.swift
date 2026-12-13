@@ -2125,7 +2125,7 @@ enum JunkCategory: String, CaseIterable, Identifiable {
             return .aiCreative
         }
         let name = item.url.lastPathComponent
-        if DeveloperCaches.match(for: item.url, home: home) != nil
+        if item.swiftModuleStamp != nil || DeveloperCaches.match(for: item.url, home: home) != nil
             || [".build", "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle"].contains(name)
             || SafetyPolicy.frontEndCaches[name] != nil
             || (name == "cache" && item.url.deletingLastPathComponent().lastPathComponent == ".next")
@@ -2318,7 +2318,7 @@ struct UnifiedCleanListView: View {
                         }
 
                         let readOnlyData = store.shownItems.filter {
-                            $0.kind == .review && !store.isDecidable($0) && !CreativeApp.isReviewCache($0.url) && $0.bytes >= 100_000_000
+                            $0.kind == .review && !store.isDecidable($0) && !CreativeApp.isReviewCache($0.url) && ($0.bytes >= 100_000_000 || $0.swiftModuleStamp != nil)
                         }.sorted { $0.bytes > $1.bytes }
                         if !readOnlyData.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {

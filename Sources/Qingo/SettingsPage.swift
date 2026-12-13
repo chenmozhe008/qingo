@@ -216,20 +216,16 @@ struct SettingsPage: View {
 
                     rowDivider
 
-                    Button {
-                        navigate(to: .releaseHistory)
-                    } label: {
-                        settingsRow("更新记录") {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.ink3)
-                                .accessibilityHidden(true)
+                    settingsRow("更新记录") {
+                        Button {
+                            navigate(to: .releaseHistory)
+                        } label: {
+                            Label("查看记录", systemImage: "clock.arrow.circlepath")
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(ToolbarButtonStyle(tinted: false))
+                        .accessibilityLabel("查看更新记录")
+                        .accessibilityIdentifier("qingo.settings.history")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("更新记录")
-                    .accessibilityIdentifier("qingo.settings.history")
 
                     rowDivider
 

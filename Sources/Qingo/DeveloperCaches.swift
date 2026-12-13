@@ -1,6 +1,6 @@
 import Foundation
 
-/// Extended developer & toolchain caches beyond basic npm/pip/DerivedData.
+/// Extended developer & toolchain caches beyond basic npm/pip.
 /// All paths listed here are regenerable caches or re-downloadable debug symbols.
 enum DeveloperCaches {
     struct Entry: Sendable {
@@ -128,7 +128,7 @@ enum DeveloperCaches {
 
     /// Subfolders explicitly allowed inside the otherwise protected `~/Library/Developer/Xcode` root.
     static let allowedXcodeSubfolders: [String] = [
-        "DerivedData",
+        // DerivedData may include local DocC archives and editable package checkouts. Keep the whole tree protected.
         "Previews",
         "iOS DeviceSupport",
         "watchOS DeviceSupport",

@@ -101,7 +101,7 @@ struct DecisionTierTests {
         #expect(result.totalBytes == 12_000_000)
     }
 
-    @Test func virtualEnvironmentIsDecidedRustTargetAndDerivedDataAreCaches() throws {
+    @Test func virtualEnvironmentIsDecidedRustTargetIsCacheAndDerivedDataIsProtected() throws {
         let home = try makeHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let venv = home.appending(path: "Py/.venv")
@@ -114,16 +114,26 @@ struct DecisionTierTests {
         }
         try Data("home = /usr/bin".utf8).write(to: venv.appending(path: "pyvenv.cfg"))
         try Data("[package]".utf8).write(to: home.appending(path: "Rs/Cargo.toml"))
+        let doc = derived.appending(path:"Build/Products/Guide.doccarchive/index.html")
+        try FileManager.default.createDirectory(at:doc.deletingLastPathComponent(), withIntermediateDirectories:true)
+        try Data("sample".utf8).write(to:doc)
         let policy = SafetyPolicy(home: home)
         let result = try DiskScanner(policy: policy).scan(home)
         func row(_ url: URL) -> ScanItem? { result.items.first { $0.url.path == CanonicalPath.url(url).path } }
         let venvRow = try #require(row(venv))
         #expect(venvRow.kind == .review && policy.decisionNote(for: venvRow) != nil)
         #expect(row(target).map { $0.kind == .cache && $0.canTrash && $0.risk == .a } == true)
-        #expect(row(derived.deletingLastPathComponent()).map { $0.kind == .cache && $0.canTrash } == true)
+        let root = derived.deletingLastPathComponent()
+        #expect(policy.isProtected(root) && policy.isProtected(doc))
+        #expect(row(root) == nil)
+        let old = ScanItem(id:root, url:root, kind:.cache, risk:.a, bytes:60_000_000, note:"old",
+                           canTrash:true, identity:try #require(TrashService.currentIdentity(root)))
+        #expect(!policy.isDirectPurgeEligible(old))
+        #expect(policy.cacheDescription(for:root,isDirectory:true) == nil)
+        #expect(try Data(contentsOf:doc) == Data("sample".utf8))
         #expect(!result.items.contains { $0.url.path.contains("/Archives") })
         let quick = try DiskScanner(policy: policy).scanKnownCaches()
-        #expect(quick.items.contains { $0.url.lastPathComponent == "DerivedData" && $0.canTrash })
+        #expect(!quick.items.contains { $0.url.path.hasPrefix(root.path) && $0.canTrash })
     }
 
     @MainActor
