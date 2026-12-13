@@ -4,7 +4,7 @@ import Testing
 
 @Test func installedAppleStoreAppsAreListedButSystemAppsAndLinksStayHidden() throws {
     let fm = FileManager.default
-    let temp = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let temp = try IsolatedFixture.root().appending(path: UUID().uuidString)
     try fm.createDirectory(at: temp, withIntermediateDirectories: true)
     let home = CanonicalPath.url(temp)
     defer { try? fm.removeItem(at: home) }

@@ -188,7 +188,7 @@ struct DevMaintenancePage: View {
     }
 
     private var selectedDeepFindings: [AIHiddenSpaceScanner.Finding] {
-        (store.aiHiddenReport?.findings ?? []).filter { $0.tier != .videoRenderCache && selectedAIHiddenIDs.contains($0.id) }
+        (store.aiHiddenReport?.findings ?? []).filter { !$0.reviewOnly && selectedAIHiddenIDs.contains($0.id) }
     }
 
     private var subtitleText: String {
@@ -777,21 +777,25 @@ struct DevMaintenancePage: View {
     private func deepFindingRow(_ item: AIHiddenSpaceScanner.Finding) -> some View {
         let isOn = selectedAIHiddenIDs.contains(item.id)
         let tierColor: Color = switch item.tier {
-        case .orphanProjectLog: Theme.green
+        case .orphanProjectLog: Theme.amber
         case .staleSessionOrMedia: Theme.amber
         case .localModel: Theme.violet
         case .videoRenderCache: Theme.pink
         case .staleUpdaterOrCloud: Theme.cyan
         }
         return HStack(spacing: 8) {
+            if item.reviewOnly {
+                Image(systemName: "lock.fill").foregroundStyle(Theme.ink3).help("仅显示占用，请在原应用中处理")
+            } else {
             Button {
                 if isOn { selectedAIHiddenIDs.remove(item.id) }
                 else { selectedAIHiddenIDs.insert(item.id) }
             } label: {
-                ToolCheckbox(on: isOn, amber: item.tier != .orphanProjectLog)
+                ToolCheckbox(on: isOn, amber: true)
                     .padding(2)
             }
             .buttonStyle(.plain)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {

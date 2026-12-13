@@ -1,19 +1,20 @@
 import Darwin
 import Foundation
 
-// 给 AI Agent（Claude Code / Codex / Antigravity / Cursor / ChatGPT 桌面版）使用的本机 MCP 服务（stdio）。
-// 安全红线与闪电全能下载（ShandianMCP）一致：仅在本机运行，严格只读诊断 + Dry-Run 预览，
-// 绝不静默删除任何文件；需要清理时通过 qingo:// 拉起小清由用户在图形界面确认。
+import QingoContracts
 
+// Read-only unless the installed host explicitly enables MCP cache cleanup and callers specify scope.
 let protocolFallback = "2025-06-18"
-let homeURL = FileManager.default.homeDirectoryForCurrentUser
+let homeURL = ProcessInfo.processInfo.environment["QINGO_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    ?? FileManager.default.homeDirectoryForCurrentUser
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.8"
 
 struct ToolFailure: Error { let message: String }
 
 // MARK: - Formatting & Size Helpers
 
 func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
 }
 
 func allocatedBytes(of url: URL) -> Int64 {
@@ -84,7 +85,7 @@ func getDiskHealth() -> String {
         "- 睡眠镜像（sleepimage）：\(formatBytes(sleepBytes))"
     ]
     if recommendRestart {
-        lines.append("⚠️ 建议：当前虚拟内存（Swap）占用较大，重启 Mac 可立即释放约 \(formatBytes(swapUsed)) 空间（任何清理软件在开机时都无法直接删除内核锁定的 Swap）。")
+        lines.append("⚠️ 建议：当前虚拟内存（Swap）占用较大，保存工作后可考虑重启，实际可用空间以重启后为准（任何清理软件在开机时都无法直接删除内核锁定的 Swap）。")
     } else {
         lines.append("✓ 当前虚拟内存状态正常，无需为释放 Swap 而重启。")
     }
@@ -103,7 +104,7 @@ struct SpaceItem {
 
 func scanAISpace(minMB: Int) -> String {
     let fm = FileManager.default
-    let minBytes = Int64(max(1, minMB)) * 1_000_000
+    let minBytes = Int64(min(1_000_000_000,max(1, minMB))) * 1_000_000
     var items: [SpaceItem] = []
 
     // 1. Claude Code projects (detect orphan projects)
@@ -112,15 +113,12 @@ func scanAISpace(minMB: Int) -> String {
         for dir in dirs where isDir(dir) {
             let b = allocatedBytes(of: dir)
             guard b >= minBytes else { continue }
-            let name = dir.lastPathComponent
-            let decoded = name.hasPrefix("-Users-") ? ("/" + name.dropFirst().replacingOccurrences(of: "-", with: "/")) : nil
-            let isOrphan = decoded.map { !fm.fileExists(atPath: $0) } ?? false
             items.append(SpaceItem(
                 tool: "Claude Code",
-                label: isOrphan ? "已删项目孤儿日志" : "项目对话日志（含 memory 请保留）",
+                label: "项目对话日志与记忆",
                 path: dir.path,
                 bytes: b,
-                safety: isOrphan ? "可安全移至废纸篓" : "受保护/需谨慎"
+                safety: "项目可能改名或位于离线磁盘，请保留"
             ))
         }
     }
@@ -133,7 +131,7 @@ func scanAISpace(minMB: Int) -> String {
                 for m in months where isDir(m) {
                     let b = allocatedBytes(of: m)
                     guard b >= minBytes else { continue }
-                    items.append(SpaceItem(tool: "Codex", label: "历史会话 \(y.lastPathComponent)-\(m.lastPathComponent)", path: m.path, bytes: b, safety: "旧月份可移至废纸篓"))
+                    items.append(SpaceItem(tool: "Codex", label: "历史会话 \(y.lastPathComponent)-\(m.lastPathComponent)", path: m.path, bytes: b, safety: "个人记录，需在原应用核对"))
                 }
             }
         }
@@ -143,7 +141,7 @@ func scanAISpace(minMB: Int) -> String {
         if isDir(dir) {
             let b = allocatedBytes(of: dir)
             if b >= minBytes {
-                items.append(SpaceItem(tool: "Codex", label: "临时/归档 (\(sub))", path: dir.path, bytes: b, safety: "可安全移至废纸篓"))
+                items.append(SpaceItem(tool: "Codex", label: "临时/归档 (\(sub))", path: dir.path, bytes: b, safety: "可能包含个人资料，请先核对"))
             }
         }
     }
@@ -154,7 +152,7 @@ func scanAISpace(minMB: Int) -> String {
         for c in convs where isDir(c) {
             let b = allocatedBytes(of: c)
             guard b >= minBytes else { continue }
-            items.append(SpaceItem(tool: "Antigravity", label: "会话产物 \(c.lastPathComponent.prefix(8))", path: c.path, bytes: b, safety: "旧会话可移至废纸篓"))
+            items.append(SpaceItem(tool: "Antigravity", label: "会话产物 \(c.lastPathComponent.prefix(8))", path: c.path, bytes: b, safety: "会话产物，请确认备份"))
         }
     }
 
@@ -165,7 +163,7 @@ func scanAISpace(minMB: Int) -> String {
             let b = allocatedBytes(of: d)
             guard b >= minBytes else { continue }
             let model = d.lastPathComponent.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
-            items.append(SpaceItem(tool: "Hugging Face", label: "本地模型 \(model)", path: d.path, bytes: b, safety: "不用时可移至废纸篓"))
+            items.append(SpaceItem(tool: "Hugging Face", label: "本地模型 \(model)", path: d.path, bytes: b, safety: "共享模型，请在原工具管理"))
         }
     }
 
@@ -180,7 +178,7 @@ func scanAISpace(minMB: Int) -> String {
         if isDir(dir) {
             let b = allocatedBytes(of: dir)
             if b >= minBytes {
-                items.append(SpaceItem(tool: tool, label: dir.lastPathComponent, path: dir.path, bytes: b, safety: "可重建缓存"))
+                items.append(SpaceItem(tool: tool, label: dir.lastPathComponent, path: dir.path, bytes: b, safety: "请在原软件核对是否仍在使用"))
             }
         }
     }
@@ -201,11 +199,11 @@ func scanAISpace(minMB: Int) -> String {
 // MARK: - Tool 3: run_safe_autoclean (Universal L1 Autonomous Cleanup for Any MCP Agent)
 
 func isMCPAutoCleanEnabled() -> Bool {
-    if let defaults = UserDefaults(suiteName: "io.github.chenmozhe008.qingo"),
-       let val = defaults.object(forKey: "mcpAutoCleanEnabled") as? Bool {
-        return val
-    }
-    return true
+    guard ProcessInfo.processInfo.environment["QINGO_HOME"] == nil,
+          let defaults = UserDefaults(suiteName: "io.github.chenmozhe008.qingo"),
+          let stored = defaults.object(forKey: "mcpAutoCleanEnabled") as? NSNumber,
+          CFGetTypeID(stored) == CFBooleanGetTypeID() else { return false }
+    return stored.boolValue
 }
 
 func resolveQingoBinary() -> String? {
@@ -214,36 +212,33 @@ func resolveQingoBinary() -> String? {
         .deletingLastPathComponent()
         .appending(path: "Qingo")
         .path
-    let candidates = [
-        sibling,
-        "/Applications/小清.app/Contents/MacOS/Qingo",
-        homeURL.appending(path: "Applications/小清.app/Contents/MacOS/Qingo").path
-    ]
-    return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    // Never fall through to another installation: it may predate the narrowed cleanup policy.
+    guard FileManager.default.isExecutableFile(atPath: sibling),
+          URL(fileURLWithPath: sibling).resolvingSymlinksInPath().path == sibling else { return nil }
+    return sibling
 }
 
 func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
-    let normalizedMode = (mode == "quick") ? "quick" : "deep"
+    guard ["quick","deep"].contains(mode) else { throw ToolFailure(message: "范围无效，请指定 quick 或 deep。") }
+    let normalizedMode = mode
     if !dryRun && !isMCPAutoCleanEnabled() {
-        throw ToolFailure(message: "用户已在「小清 → 设置 → 高级 → AI 助手接入」中关闭了 L1 自动清理。请先使用 dry_run: true 预览，或调用 open_qingo(page: \"settings\") 请用户开启。")
+        throw ToolFailure(message: "未授权 MCP 实际清理。仍可使用 dry_run: true 预览。如确需执行，请用户在「小清 → 设置 → Agent 工具接入」开启。")
     }
     guard let binary = resolveQingoBinary() else {
-        throw ToolFailure(message: "未找到小清主程序二进制（请确认小清.app 已安装）。")
+        throw ToolFailure(message: "未找到配套的小清主程序，请从已安装的小清应用中重新配置 MCP。")
     }
 
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: binary)
-    var args = ["--auto-clean-safe", "--mode", normalizedMode, "--json"]
+    var args = ["--auto-clean-safe", "--mode", normalizedMode, "--json", "--from-mcp"]
     if dryRun { args.append("--dry-run") }
     proc.arguments = args
     let outPipe = Pipe()
-    let errPipe = Pipe()
     proc.standardOutput = outPipe
-    proc.standardError = errPipe
+    proc.standardError = FileHandle.nullDevice
 
     try proc.run()
     let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-    _ = errPipe.fileHandleForReading.readDataToEndOfFile()
     proc.waitUntilExit()
 
     guard proc.terminationStatus == 0,
@@ -251,35 +246,35 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
         throw ToolFailure(message: "执行 L1 自动清理失败（退出码 \(proc.terminationStatus)）。")
     }
 
-    let freed = (json["freed_bytes"] as? NSNumber)?.int64Value ?? 0
-    let before = (json["free_before_bytes"] as? NSNumber)?.int64Value ?? 0
-    let after = (json["free_after_bytes"] as? NSNumber)?.int64Value ?? 0
-    let items = (json["cleaned_items"] as? [[String: Any]] ?? []).filter {
-        let st = $0["status"] as? String ?? ""
-        return st == "cleaned" || st == "dry_run"
+    return try renderCleanup(json, mode: normalizedMode, dryRun: dryRun)
+}
+
+func renderCleanup(_ json: [String: Any], mode: String, dryRun: Bool) throws -> String {
+    guard (json["dry_run"] as? Bool) == dryRun, (json["mode"] as? String) == mode,
+          let estimated = json["estimated_bytes"] as? NSNumber, let removed = json["removed_bytes"] as? NSNumber,
+          let measured = json["volume_delta_measured"] as? Bool, let delta = json["volume_delta_bytes"] as? NSNumber,
+          let items = json["cleaned_items"] as? [[String: Any]] else {
+        throw ToolFailure(message: "未取得完整的清理报告，请先核对小清版本及清理记录，勿重复执行。")
     }
-
-    let modeLabel = normalizedMode == "quick" ? "浅度" : "深度"
-    let header = dryRun
-        ? "【小清 L1 \(modeLabel)自动清理 · Dry-Run 试跑预览（未删除文件）】"
-        : "【小清 L1 \(modeLabel)自动清理已完成（已写入清理记录）】"
-
-    var lines = [
-        header,
-        "- \(dryRun ? "预计可自动释放" : "本次实际释放")：\(formatBytes(freed))（共 \(items.count) 项纯缓存/安全垃圾）",
-        "- 磁盘可用空间：\(formatBytes(before)) → \(formatBytes(after))"
-    ]
+    let count = { (key: String) in items.filter { ($0["status"] as? String) == key }.count }
+    let label = mode == "quick" ? "快速" : "深度"
+    let incomplete = count("failed") + count("partial")
+    var lines = [dryRun ? "【\(label)清理预览 · 未删除文件】" : "【\(label)清理报告】"]
+    if dryRun {
+        lines.append("候选缓存 \(count("dry_run")) 项，约 \(formatBytes(estimated.int64Value))，不代表可释放空间。")
+    } else {
+        let change = delta.int64Value
+        let text = !measured ? "未知" : change == 0 ? "无变化"
+            : (change > 0 ? "增加 " : "减少 ") + formatBytes(change.magnitude > UInt64(Int64.max) ? Int64.max : Int64(change.magnitude))
+        lines.append("已处理 \(count("cleaned")) 项，移除的缓存文件约 \(formatBytes(removed.int64Value))（含部分处理）。")
+        lines.append("磁盘可用空间净变化：\(text)。此变化也受其他进程影响。")
+    }
+    lines.append("跳过 \(count("skipped")) 项，失败或部分完成 \(incomplete) 项。")
     for item in items.prefix(15) {
-        let name = item["name"] as? String ?? "缓存项"
-        let bytes = (item["bytes"] as? NSNumber)?.int64Value ?? 0
-        lines.append("  • \(name)：\(formatBytes(bytes))")
-    }
-    if items.count > 15 {
-        lines.append("  … 其余 \(items.count - 15) 项已汇总")
-    }
-    lines.append("\n安全边界：仅清理 L1 可重建缓存、渲染缓存、包缓存、过期更新包与孤儿日志；个人文件、聊天记录、剪辑工程、历史对话与本地模型均未被触碰。")
-    if !dryRun {
-        lines.append("如需进一步释放空间，可调用 scan_human_review_items 汇总需要用户亲自决定的大户。")
+        let status = item["status"] as? String ?? ""
+        let label = ["dry_run":"候选", "cleaned":"已处理", "partial":"部分完成", "failed":"失败", "skipped":"跳过"][status] ?? "未知"
+        let note = (item["note"] as? String).map { "，" + $0 } ?? ""
+        lines.append("• \(item["name"] as? String ?? "缓存")：\(label)\(note)")
     }
     return lines.joined(separator: "\n")
 }
@@ -287,7 +282,7 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
 // MARK: - Tool 4: scan_human_review_items (Universal L2 Human-in-the-Loop Summary)
 
 func scanHumanReviewItems(minMB: Int) -> String {
-    let minBytes = Int64(max(minMB, 50)) * 1_048_576
+    let minBytes = Int64(min(1_000_000_000,max(minMB, 50))) * 1_048_576
     var sections: [String] = []
 
     // 1. Check Swap / Uptime restart suggestion
@@ -321,46 +316,30 @@ func scanHumanReviewItems(minMB: Int) -> String {
         }
     }
 
-    // 3. Check large files / chat usage from Qingo's latest saved overview scan
-    let overviewFile = homeURL.appending(path: "Library/Application Support/Qingo/results/overview.json")
-    if let data = try? Data(contentsOf: overviewFile),
-       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        if let items = json["items"] as? [[String: Any]] {
-            let largeFiles = items
-                .filter { ($0["kind"] as? String) == "largeFile" }
-                .compactMap { item -> (String, String, Int64)? in
-                    let name = item["name"] as? String ?? ""
-                    let path = item["url"] as? String ?? ""
-                    let b = (item["bytes"] as? NSNumber)?.int64Value ?? 0
-                    return b >= minBytes ? (name, path, b) : nil
-                }
-                .sorted { $0.2 > $1.2 }
-            if !largeFiles.isEmpty {
-                let totalLarge = largeFiles.reduce(Int64(0)) { $0 + $1.2 }
-                let top3 = largeFiles.prefix(3).map { "\($0.0)（\(formatBytes($0.2))）" }.joined(separator: "、")
-                sections.append("- [大文件与安装包 · \(largeFiles.count) 项] 合计 \(formatBytes(totalLarge))，最大：\(top3) → 需用户人工挑拣，可引导打开 qingo://open?page=clutter")
-            }
+    let directory = ProcessInfo.processInfo.environment["QINGO_RESULTS_DIR"].map { URL(fileURLWithPath: $0) }
+        ?? homeURL.appending(path: "Library/Application Support/Qingo/results")
+    let file = Overview.file(for: "overview", in: directory)
+    if let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+       let snapshot = try? JSONDecoder().decode(Overview.Snapshot.self, from: data),
+       snapshot.isCurrent(home: homeURL) {
+        let large = snapshot.items.filter { $0.isLarge && $0.bytes >= minBytes }
+        if !large.isEmpty {
+            let bytes = large.reduce(Int64(0)) { sum, item in sum + min(Int64.max - sum, item.bytes) }
+            sections.append("- 大文件与安装包：\(large.count) 项，合计 \(formatBytes(bytes))。在小清「文件整理」中查看。")
         }
-        if let chats = json["chatApps"] as? [[String: Any]] {
-            for chat in chats {
-                let name = chat["name"] as? String ?? "聊天软件"
-                let b = (chat["bytes"] as? NSNumber)?.int64Value ?? 0
-                if b >= minBytes {
-                    sections.append("- [\(name) 聊天与媒体数据] 占用 \(formatBytes(b)) → 受保护不可直接删，建议提示用户在\(name)「设置 → 储存空间」内瘦身")
-                }
+        for chat in snapshot.chatApps {
+            guard let bytes = chat.bytes else {
+                sections.append("- \(chat.name)：未取得读取权限，占用未知。")
+                continue
             }
+            if bytes >= minBytes { sections.append("- \(chat.name)：\(formatBytes(bytes))，请在原软件中管理。") }
         }
+        if snapshot.skippedCount > 0 { sections.append("- 最近一次体检跳过了 \(snapshot.skippedCount) 项，结果仅覆盖已读取内容。") }
+        sections.append("- 体检时间：\(snapshot.scannedAt.formatted())（以已保存结果为准，非实时扫描）。")
+    } else {
+        sections.append("- 大文件及聊天占用未知：没有可用的近期完整体检结果，请先在小清重新深度扫描。")
     }
-
-    if sections.isEmpty {
-        return "目前未发现超过 \(minMB) MB 且需要人工决策的大户项。磁盘运行状态健康。"
-    }
-    return """
-    【L2 需人工决策的大户清单（只读 · MCP 绝不自动删除）】
-    \(sections.joined(separator: "\n"))
-
-    建议：将以上 Top 项汇总给用户确认；用户确认处理时可调用 open_qingo 拉起对应页面，或按用户指令精准跟进。
-    """
+    return "【需人工复核 · 只读】\n" + sections.joined(separator: "\n")
 }
 
 // MARK: - Tool 5: open_qingo (Launch Qingo UI via qingo://)
@@ -391,11 +370,12 @@ func makeToolsSpec() -> [[String: Any]] {
     ],
     [
         "name": "run_safe_autoclean",
-        "description": "执行 L1 无人值守安全自动清理（支持 quick 浅度 / deep 深度，支持 dry_run 试跑预览）。仅清理 100% 绝对安全的可重建缓存、渲染缓存、包管理缓存、过期更新包与孤儿日志，严格遵守 SafetyPolicy 红线，绝不删个人文件、聊天记录、工程或历史对话，并自动写入小清清理记录。",
+        "description": "默认只预览。实际移除固定缓存需要用户在小清中开启 MCP 实清，并明确指定 mode 和 dry_run: false。下载、工作副本、历史会话、更新暂存与云盘离线文件不参与。",
+        "annotations": ["readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false],
         "inputSchema": [
             "type": "object",
             "properties": [
-                "mode": ["type": "string", "enum": ["quick", "deep"], "description": "quick（浅度：应用与 Electron 纯缓存）或 deep（深度：含影视渲染、包缓存、孤儿日志、Xcode DeviceSupport），默认 deep"],
+                "mode": ["type": "string", "enum": ["quick", "deep"], "description": "quick：指定应用缓存；deep：另含部分媒体与包缓存。预览默认 quick，实际清理必填"],
                 "dry_run": ["type": "boolean", "description": "true 为试跑预览不删文件，false 为执行 L1 安全自动清理（默认 true）"]
             ],
             "additionalProperties": false
@@ -403,7 +383,7 @@ func makeToolsSpec() -> [[String: Any]] {
     ],
     [
         "name": "scan_human_review_items",
-        "description": "只读汇总 L2 需要人类亲自拍板的大户清单（大文件、重复素材、Codex 历史对话、本地大模型、微信/飞书聊天占用、Swap 重启建议），附带 qingo:// 直达链接，适合 Agent 生成审批简报。",
+        "description": "只读汇总 L2 需要人类亲自拍板的大户清单（大文件、Codex 历史对话、本地大模型、微信/企业微信聊天占用、Swap 重启建议），附带 qingo:// 直达链接，适合 Agent 生成审批简报。",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -454,14 +434,14 @@ func handleRequest(_ req: [String: Any]) {
 
     switch method {
     case "initialize":
-        let clientVersion = params["protocolVersion"] as? String ?? protocolFallback
+        let clientVersion = protocolFallback
         writeResponse([
             "jsonrpc": "2.0",
             "id": id!,
             "result": [
                 "protocolVersion": clientVersion,
                 "capabilities": ["tools": [:]],
-                "serverInfo": ["name": "qingo-mcp", "version": "1.26.0"]
+                "serverInfo": ["name": "qingo-mcp", "version": serverVersion]
             ]
         ])
     case "ping":
@@ -477,8 +457,13 @@ func handleRequest(_ req: [String: Any]) {
             case "get_disk_health":
                 text = getDiskHealth()
             case "run_safe_autoclean":
-                let mode = args["mode"] as? String ?? "deep"
+                guard Set(args.keys).isSubset(of: ["mode","dry_run"]),
+                      args["mode"] == nil || args["mode"] is String,
+                      args["dry_run"] == nil || ((args["dry_run"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false)
+                else { throw ToolFailure(message: "请核对清理参数，未执行任何操作。") }
                 let dryRun = args["dry_run"] as? Bool ?? true
+                guard dryRun || args["mode"] != nil else { throw ToolFailure(message: "实际清理必须明确指定 quick 或 deep。") }
+                let mode = args["mode"] as? String ?? "quick"
                 text = try runSafeAutoclean(mode: mode, dryRun: dryRun)
             case "scan_human_review_items":
                 let minMB = args["min_mb"] as? Int ?? 500

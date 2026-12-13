@@ -9,8 +9,9 @@ let package = Package(
         .executable(name: "qingo-mcp", targets: ["QingoMCP"])
     ],
     targets: [
-        .executableTarget(name: "Qingo", path: "Sources/Qingo"),
-        .executableTarget(name: "QingoMCP", path: "Sources/QingoMCP"),
-        .testTarget(name: "QingoTests", dependencies: ["Qingo"])
+        .target(name: "QingoContracts"),
+        .executableTarget(name: "Qingo", dependencies: ["QingoContracts"], path: "Sources/Qingo"),
+        .executableTarget(name: "QingoMCP", dependencies: ["QingoContracts"], path: "Sources/QingoMCP"),
+        .testTarget(name: "QingoTests", dependencies: ["Qingo", "QingoContracts"])
     ]
 )

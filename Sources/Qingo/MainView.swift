@@ -2653,11 +2653,11 @@ struct UpdateButton: View {
             }
         case .idle:
             if let release = checker.available {
-                Button { checker.startUpdate() } label: {
+                Button { checker.offerAvailable() } label: {
                     Label("新版本 \(release.version)", systemImage: "arrow.down.circle.fill").lineLimit(1)
                 }
                 .buttonStyle(ToolbarButtonStyle(large: true, tinted: true))
-                .help("更新到 \(release.version)：自动下载安装并重新打开")
+                .help("查看 \(release.version) 更新内容和安装选项")
                 .disabled(busy)
                 .layoutPriority(1)
             }

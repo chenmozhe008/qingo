@@ -246,7 +246,7 @@ struct AppsAndSystemPage: View {
                             IconTile(symbol: "archivebox.fill", tint: Theme.orange, size: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("已卸载软件遗留文件").font(.system(size: 15, weight: .bold))
-                                Text("对应应用程序已删除，以下残留的缓存与支持目录可安全移到废纸篓。")
+                                Text("未找到对应应用。请先核对是否在移动硬盘上，支持文件和偏好设置默认保留。")
                                     .font(.system(size: 12)).foregroundStyle(Theme.ink2)
                             }
                             Spacer()

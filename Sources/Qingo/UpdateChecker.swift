@@ -23,15 +23,21 @@ enum UpdateCheckSchedule {
 
 @MainActor
 final class UpdateChecker: ObservableObject {
-    struct Release: Equatable, Codable {
+    struct Release: Equatable, Sendable {
         let version: String
         let page: URL
-        /// The zip to install; nil when the release has none (then the button opens the release page).
+        /// Only a verified metadata pair is eligible for download; page-only releases are informational.
         let asset: URL?
         /// "sha256:…" from GitHub's asset listing.
         let digest: String?
         /// Bullets of the release's "更新内容" section.
         let notes: [String]
+
+        // Construct only in this file, from the official feed or a page-only notice.
+        fileprivate init(version: String, page: URL, asset: URL?, digest: String?, notes: [String]) {
+            self.version = version; self.page = page; self.asset = asset
+            self.digest = digest; self.notes = notes
+        }
     }
 
     enum Phase: Equatable {
@@ -60,11 +66,8 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// `QINGO_UPDATE_FEED=<url>` stands in for GitHub's answer (a file:// JSON in tests of the install flow).
-    private nonisolated static var latestAPI: URL {
-        ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"].flatMap(URL.init(string:))
-            ?? URL(string: "https://api.github.com/repos/chenmozhe008/qingo/releases/latest")!
-    }
+    nonisolated static let latestAPI = URL(string: "https://api.github.com/repos/chenmozhe008/qingo/releases/latest")!
+    private nonisolated static let releases = "https://github.com/chenmozhe008/qingo/releases"
 
     private enum Keys {
         static let automatic = "updateAutoCheck"
@@ -105,26 +108,30 @@ final class UpdateChecker: ObservableObject {
         }
         let release = await task.value
         guard !Task.isCancelled, !automaticRequest || automatic else { return nil }
-        if let release {
-            show(release)
-            // The installer fixture only runs against an explicit test feed.
-            if ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] != nil,
-               ProcessInfo.processInfo.environment["QINGO_AUTO_INSTALL"] != nil,
-               let available { install(available) }
-        }
+        if let release { show(release) }
         return release
     }
 
     private nonisolated static func fetchRelease() async -> Release? {
-        var request = URLRequest(url: Self.latestAPI, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        if let (data, response) = try? await Self.fetchGitHubData(request),
-           (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-           let release = Self.parse(data) {
-            return release
+        #if DEBUG
+        // Local metadata can preview a notice, never install or initiate a download.
+        if let fixture = ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] {
+            guard let url = URL(string: fixture), url.isFileURL, let data = try? Data(contentsOf: url),
+                  let release = parse(data) else { return nil }
+            return Release(version: release.version, page: release.page, asset: nil, digest: nil, notes: release.notes)
         }
-        guard ProcessInfo.processInfo.environment["QINGO_UPDATE_FEED"] == nil else { return nil }
-        return await Self.checkReleasePage()
+        #endif
+        var request = URLRequest(url: latestAPI, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        if let (data, response) = try? await fetchGitHubData(request),
+           let release = releaseFromAPI(data, response: response) { return release }
+        return await checkReleasePage()
+    }
+
+    nonisolated static func releaseFromAPI(_ data: Data, response: URLResponse) -> Release? {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.absoluteString == latestAPI.absoluteString else { return nil }
+        return parse(data)
     }
 
     /// 先按系统设置走，失败或被限流时直连再试一次：代理节点多人共用，GitHub 匿名额度经常用完
@@ -141,7 +148,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     private nonisolated static func checkReleasePage() async -> Release? {
-        let url = URL(string: "https://github.com/chenmozhe008/qingo/releases/latest")!
+        let url = URL(string: "\(releases)/latest")!
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "HEAD"
         guard let (_, response) = try? await URLSession.shared.data(for: request),
@@ -151,27 +158,42 @@ final class UpdateChecker: ObservableObject {
     }
 
     nonisolated static func releaseFromPage(_ url: URL) -> Release? {
-        guard url.scheme == "https", url.host == "github.com" else { return nil }
-        let parts = url.pathComponents
-        guard parts.count == 6, Array(parts[1...4]) == ["chenmozhe008", "qingo", "releases", "tag"] else { return nil }
-        let tag = parts[5]
+        let tag = url.lastPathComponent
+        guard url.absoluteString == "\(releases)/tag/\(tag)" else { return nil }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        guard !version.isEmpty, version.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return nil }
-        // API 不通或被限流时只拿得到版本号；附件名固定，地址能直接拼出来，照样走一键更新
-        let asset = URL(string: "https://github.com/chenmozhe008/qingo/releases/download/\(tag)/Qingo-\(version).zip")
-        return Release(version: version, page: url, asset: asset, digest: nil, notes: [])
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard !version.isEmpty, parts.allSatisfy({ part in
+            !part.isEmpty && part.utf8.allSatisfy { (48...57).contains($0) } && Int(part) != nil
+        }) else { return nil }
+        // The HTML fallback has no trusted digest. Do not fabricate an installable URL.
+        return Release(version: version, page: url, asset: nil, digest: nil, notes: [])
+    }
+
+    private struct Metadata: Decodable {
+        struct Asset: Decodable {
+            let name, browser_download_url, digest, state: String?
+        }
+        let tag_name, html_url: String
+        let draft, prerelease: Bool
+        let body: String?
+        let assets: [Asset]?
     }
 
     nonisolated static func parse(_ data: Data) -> Release? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tag = json["tag_name"] as? String,
-              let page = (json["html_url"] as? String).flatMap(URL.init(string:)) else { return nil }
-        let assets = json["assets"] as? [[String: Any]] ?? []
-        let zip = assets.first { ($0["name"] as? String)?.hasPrefix("Qingo-") == true && ($0["name"] as? String)?.hasSuffix(".zip") == true }
-        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, page: page,
-                       asset: (zip?["browser_download_url"] as? String).flatMap(URL.init(string:)),
-                       digest: zip?["digest"] as? String,
-                       notes: notes(json["body"] as? String ?? ""))
+        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: data),
+              !metadata.draft, !metadata.prerelease,
+              let page = URL(string: metadata.html_url), let notice = releaseFromPage(page),
+              metadata.tag_name == page.lastPathComponent else { return nil }
+        let version = notice.version, notes = notes(metadata.body ?? "")
+        let name = "Qingo-\(version).zip"
+        let address = "\(releases)/download/\(metadata.tag_name)/\(name)"
+        let matches = (metadata.assets ?? []).filter { $0.name == name || $0.browser_download_url == address }
+        guard matches.count == 1, let zip = matches.first, zip.state == "uploaded",
+              zip.name == name, zip.browser_download_url == address, let asset = URL(string: address),
+              let digest = zip.digest, digest.hasPrefix("sha256:"), digest.utf8.count == 71,
+              digest.dropFirst(7).utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        else { return Release(version: version, page: page, asset: nil, digest: nil, notes: notes) }
+        return Release(version: version, page: page, asset: asset, digest: digest.lowercased(), notes: notes)
     }
 
     /// The "- " lines under the release's "更新内容" heading.
@@ -200,38 +222,40 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// 更新按钮：点一下直接下载安装，有进度，完成后自动重新打开（和闪电全能下载一致）。没拿到安装包信息时重新查一次
-    func startUpdate() {
-        guard let available, phase == .idle else { return }
-        if available.asset != nil { install(available) } else { checkFromMenu() }
+    /// The toolbar and menu both show release notes before any download.
+    func offerAvailable(present: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
+        if let available, phase == .idle { offer(available, present: present) }
     }
 
-    /// The top bar's 新版本 button.
-    func offerAvailable() {
-        if let available, phase == .idle { offer(available) }
-    }
-
-    /// What is new, and one button that downloads, installs and reopens.
-    private func offer(_ release: Release) {
+    private func offer(_ release: Release, present: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
+        guard phase == .idle else { return }
         let alert = NSAlert()
         alert.messageText = "新版本 \(release.version) 可用"
-        var text = release.asset == nil
-            ? "当前版本 \(AppInfo.version)。请前往发布页面下载并手动安装新版本。"
-            : "当前版本 \(AppInfo.version)。下载完成后小清会自动更新并重新打开。"
+        let ready = release.asset != nil
+        var text = "当前版本 \(AppInfo.version)。"
         if !release.notes.isEmpty {
-            text += "\n\n" + release.notes.prefix(6).map { "• " + $0 }.joined(separator: "\n")
+            text += "\n\n更新内容\n" + release.notes.prefix(6).map { "• " + $0 }.joined(separator: "\n")
         }
+        text += ready ? "\n\n确认后下载并校验，安装完成后小清会重新打开。"
+                      : "\n\n暂时无法核对安装包。小清不会自动安装，可重新检查或查看官方发布页。"
         alert.informativeText = text
-        alert.addButton(withTitle: release.asset == nil ? "前往下载" : "更新并重新打开")
-        alert.addButton(withTitle: "以后")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if release.asset == nil { NSWorkspace.shared.open(release.page) } else { install(release) }
+        alert.addButton(withTitle: ready ? "更新并重新打开" : "查看发布页")
+        alert.addButton(withTitle: "稍后").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: ready ? "完整说明" : "重新检查")
+        switch present(alert) {
+        case .alertFirstButtonReturn:
+            if ready { install(release) } else { NSWorkspace.shared.open(release.page) }
+        case .alertThirdButtonReturn:
+            if ready { NSWorkspace.shared.open(release.page) } else { checkFromMenu() }
+        default: break
+        }
     }
 
     // MARK: Installing
 
-    func install(_ release: Release) {
-        guard phase == .idle, let asset = release.asset else { return }
+    private func install(_ release: Release) {
+        guard phase == .idle, Self.isNewer(release.version, than: AppInfo.version),
+              let asset = release.asset, release.digest != nil else { return }
         phase = .downloading(0)
         Task {
             do {
@@ -306,13 +330,25 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// Unpacks the download and makes sure it is the Qingo it claims to be, ready to put in place.
-    private nonisolated static func prepare(_ zip: URL, release: Release) throws -> URL {
-        if let digest = release.digest, digest.hasPrefix("sha256:") {
-            let data = try Data(contentsOf: zip, options: .mappedIfSafe)
-            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard hash == digest.dropFirst("sha256:".count).lowercased() else { throw UpdateError("下载的文件不完整或已损坏。") }
+    /// The one transition into unpacking. There is no install path without a matching digest.
+    nonisolated static func withVerifiedDownload<T>(_ zip: URL, release: Release, current: String,
+                                                    unpack: () throws -> T) throws -> T {
+        guard isNewer(release.version, than: current), release.asset != nil, let digest = release.digest else {
+            throw UpdateError("无法核对更新版本或安装包。")
         }
+        let data = try Data(contentsOf: zip, options: .mappedIfSafe)
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard "sha256:\(hash)" == digest else { throw UpdateError("下载的文件不完整或已损坏。") }
+        return try unpack()
+    }
+
+    private nonisolated static func prepare(_ zip: URL, release: Release) throws -> URL {
+        try withVerifiedDownload(zip, release: release, current: AppInfo.version) {
+            try unpack(zip, release: release)
+        }
+    }
+
+    private nonisolated static func unpack(_ zip: URL, release: Release) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "qingo-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard run("/usr/bin/ditto", ["-x", "-k", zip.path, folder.path]) else { throw UpdateError("无法解压下载的文件。") }
@@ -433,8 +469,8 @@ final class UpdateChecker: ObservableObject {
         return process.terminationStatus == 0
     }
 
-    private func show(_ release: Release) {
-        available = automatic && Self.isNewer(release.version, than: AppInfo.version) ? release : nil
+    func show(_ release: Release, current: String = AppInfo.version) {
+        available = automatic && Self.isNewer(release.version, than: current) ? release : nil
     }
 
     /// Numeric, part by part: 1.10.0 is newer than 1.9.2. A development build ("开发版") never asks.

@@ -33,9 +33,11 @@ struct UpdateFallbackTests {
         #expect(!FileManager.default.fileExists(atPath: plistFile.path))
     }
 
-    @Test func pageFallbackStillGivesOneClickAsset() {
+    @Test func pageFallbackNeverGrantsInstallation() {
         let page = URL(string: "https://github.com/chenmozhe008/qingo/releases/tag/v1.16.3")!
-        #expect(UpdateChecker.releaseFromPage(page)?.asset?.absoluteString == "https://github.com/chenmozhe008/qingo/releases/download/v1.16.3/Qingo-1.16.3.zip")
+        #expect(UpdateChecker.releaseFromPage(page)?.version == "1.16.3")
+        #expect(UpdateChecker.releaseFromPage(page)?.asset == nil)
+        #expect(UpdateChecker.releaseFromPage(page)?.digest == nil)
         #expect(UpdateChecker.releaseFromPage(URL(string: "https://example.com/chenmozhe008/qingo/releases/tag/v1.16.3")!) == nil)
     }
 

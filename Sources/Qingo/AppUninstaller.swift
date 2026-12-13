@@ -233,20 +233,21 @@ struct AppUninstaller: Sendable {
     // MARK: Installed apps
 
     func installedApps() -> [InstalledApp] {
-        let roots = [URL(fileURLWithPath: "/Applications"), policy.home.appending(path: "Applications")]
+        let personal = policy.home.appending(path: "Applications")
+        let roots = AppHome.isDemo || policy.home.path != CanonicalPath.url(AppHome.url).path
+            ? [personal] : [URL(fileURLWithPath: "/Applications"), personal]
         var apps: [InstalledApp] = []
         for root in roots {
             for child in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] {
                 if child.pathExtension == "app" {
                     if let app = single(child) { apps.append(app) }
                 } else if (try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map({ $0.isDirectory == true && $0.isSymbolicLink != true }) == true {
-                    // A folder of apps (/Applications/DaVinci Resolve: the editor, its uninstaller, utilities) is one
-                    // product: listed once, removed as a whole folder.
+                    // A folder can be a user's collection, not a suite. Retain unrelated siblings and documents.
                     let bundles = ((try? FileManager.default.contentsOfDirectory(at: child, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []).filter { $0.pathExtension == "app" }
-                    if bundles.count == 1, let app = single(bundles[0]) {
-                        apps.append(app)
-                    } else if let suite = suite(child, bundles: bundles) {
+                    if let suite = suite(child, bundles: bundles) {
                         apps.append(suite)
+                    } else {
+                        apps.append(contentsOf: bundles.compactMap { single($0) })
                     }
                 }
             }
@@ -255,7 +256,7 @@ struct AppUninstaller: Sendable {
     }
 
     private func single(_ url: URL) -> InstalledApp? {
-        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier,
+        guard CanonicalPath.isDirect(url), let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier,
               Self.isListableApp(id: id, at: url),
               !Self.isBackgroundOnly(bundle), !Self.isRuntimeLauncher(id) else { return nil }
         let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
@@ -284,18 +285,37 @@ struct AppUninstaller: Sendable {
     static func isRuntimeLauncher(_ id: String) -> Bool { id.hasPrefix("org.python.") }
 
     private func suite(_ folder: URL, bundles: [URL]) -> InstalledApp? {
-        let members = bundles.compactMap { url -> (URL, Bundle, String)? in
-            guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple.") else { return nil }
-            return (url, bundle, id)
+        guard bundles.count > 1, CanonicalPath.isDirect(folder),
+              let contents = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+              Set(contents.map(\.path)) == Set(bundles.map(\.path)),
+              let mainURL = bundles.first(where: { $0.deletingPathExtension().lastPathComponent == folder.lastPathComponent }),
+              let main = single(mainURL) else { return nil }
+        // Group only a matching product and its explicitly namespaced helper/uninstaller.
+        var identifiers = [String]()
+        for url in bundles {
+            guard CanonicalPath.isDirect(url), url.pathExtension == "app",
+                  let id = Bundle(url: url)?.bundleIdentifier, !id.hasPrefix("com.apple."),
+                  id != Bundle.main.bundleIdentifier,
+                  url == mainURL || ["helper", "uninstaller"].contains(where: { id == main.bundleID + "." + $0 })
+            else { return nil }
+            identifiers.append(id)
         }
-        guard !members.isEmpty, !members.allSatisfy({ Self.isRuntimeLauncher($0.2) }) else { return nil }
-        // The main app is the one named like the folder, else the largest that is not an uninstaller.
-        let name = folder.lastPathComponent
-        let candidates = members.filter { !$0.0.lastPathComponent.lowercased().contains("uninstall") }
-        guard let main = candidates.first(where: { $0.0.deletingPathExtension().lastPathComponent == name })
-                ?? candidates.max(by: { Self.size(of: $0.0) < Self.size(of: $1.0) }) ?? members.first else { return nil }
-        return InstalledApp(id: folder, name: name, bundleID: main.2, version: main.1.infoDictionary?["CFBundleShortVersionString"] as? String,
-                            mainApp: main.0, memberIDs: members.map(\.2))
+        guard Set(identifiers).count == identifiers.count else { return nil }
+        return InstalledApp(id: folder, name: folder.lastPathComponent, bundleID: main.bundleID, version: main.version,
+                            mainApp: mainURL, memberIDs: identifiers.sorted())
+    }
+
+    /// A cached selection is not an authorization to move whatever now occupies this folder.
+    func stillMatches(_ app: InstalledApp, identity: FileIdentity) -> Bool {
+        guard CanonicalPath.isDirect(app.id), TrashService.currentIdentity(app.id) == identity,
+              !policy.isProtected(app.id), !policy.hasProtectedDescendant(app.id) else { return false }
+        if app.mainApp == nil {
+            return app.id.pathExtension == "app" && single(app.id)?.bundleID == app.bundleID
+        }
+        guard let contents = try? FileManager.default.contentsOfDirectory(at: app.id, includingPropertiesForKeys: nil),
+              let current = suite(app.id, bundles: contents.filter { $0.pathExtension == "app" }) else { return false }
+        return current.mainApp == app.mainApp && current.bundleID == app.bundleID
+            && current.bundleIDs.sorted() == app.bundleIDs.sorted()
     }
 
     /// Spotlight's last-used date when it has one (often it does not), or the newest change the app made
@@ -363,13 +383,9 @@ struct AppUninstaller: Sendable {
         app.bundleIDs.contains { FileManager.default.fileExists(atPath: library.appending(path: "Containers/\($0)").path) }
     }
 
-    /// Uninstalling means not wanting the app any more: what it left goes (用户定，2026-10-25), and all of it lands in
-    /// the Trash. Projects and drafts stay unless picked (用户定，2026-11-03): emptying the Trash would lose the work.
+    /// Keep projects, accounts, preferences, shared tools and local models unless individually selected.
     static func pickedByDefault(_ trace: AppTrace) -> Bool {
-        if [.projects, .system].contains(trace.kind) { return false }
-        // VPN / 代理 / 密码管理的数据和设置里是订阅和密码库：要删得自己勾
-        if [.support, .toolData, .preferences].contains(trace.kind), SensitiveApps.matches(trace.url.lastPathComponent) { return false }
-        return true
+        [.app, .caches, .logs].contains(trace.kind)
     }
 
     private func namespaced(in folder: String, id: String, suffix: String) -> [URL] {
@@ -383,7 +399,7 @@ struct AppUninstaller: Sendable {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { file in
             guard file.pathExtension == "plist" else { return false }
-            if app.bundleIDs.contains(where: { file.lastPathComponent.hasPrefix($0) }) { return true }
+            if app.bundleIDs.contains(where: { file.lastPathComponent.hasPrefix($0 + ".") }) { return true }
             // Agents named after the vendor still point into the bundle.
             guard let plist = NSDictionary(contentsOf: file) else { return false }
             let program = (plist["Program"] as? String) ?? ((plist["ProgramArguments"] as? [String])?.first ?? "")
@@ -413,7 +429,7 @@ struct AppUninstaller: Sendable {
     /// Leftovers may only come from these ~/Library folders, or from a recognized tool's data roots.
     func isAllowedTrace(_ url: URL) -> Bool {
         let path = CanonicalPath.url(url).path
-        guard !policy.isProtected(url) else { return false }
+        guard !policy.isProtected(url), !policy.hasProtectedDescendant(url) else { return false }
         let folders = ["Application Support", "Caches", "Preferences", "Saved Application State", "HTTPStorages", "WebKit", "Cookies",
                        "Logs", "LaunchAgents"]
         for folder in folders {
@@ -447,7 +463,8 @@ struct AppUninstaller: Sendable {
     func slimItems(for app: InstalledApp) -> [AppSlimItem] {
         AppSlimming.parts(for: app, home: policy.home).compactMap { part in
             var info = stat()
-            guard lstat(part.url.path, &info) == 0, info.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else { return nil }
+            guard CanonicalPath.isDirect(part.url), !policy.isProtected(part.url), !policy.hasProtectedDescendant(part.url),
+                  lstat(part.url.path, &info) == 0, info.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else { return nil }
             let bytes = info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) ? Self.size(of: part.url) : Int64(info.st_size)
             return AppSlimItem(id: part.url, title: part.title, note: part.note, bytes: bytes,
                                identity: FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)))
@@ -457,7 +474,8 @@ struct AppUninstaller: Sendable {
 
     /// Moves one part to the Trash, asking for the administrator password when the system requires it.
     func moveSlimItem(_ item: AppSlimItem, of app: InstalledApp) throws -> URL {
-        guard AppSlimming.parts(for: app, home: policy.home).contains(where: { $0.url.path == item.url.path }) else { throw TrashError.notEligible }
+        guard CanonicalPath.isDirect(item.url), !policy.isProtected(item.url), !policy.hasProtectedDescendant(item.url),
+              AppSlimming.parts(for: app, home: policy.home).contains(where: { $0.url.path == item.url.path }) else { throw TrashError.notEligible }
         guard TrashService.currentIdentity(item.url) == item.identity else { throw TrashError.changed }
         do {
             var resulting: NSURL?
@@ -509,7 +527,7 @@ struct AppUninstaller: Sendable {
                   !Self.sdkVendors.contains(Self.vendor(id)),
                   let dict = NSDictionary(contentsOf: url) as? [String: Any] else { continue }
             let exec = (dict["Program"] as? String) ?? (dict["ProgramArguments"] as? [String])?.first
-            if let exec, exec.hasPrefix("/"), !FileManager.default.fileExists(atPath: exec) {
+            if let exec, UserLaunchAgent.missingLocalProgram(exec, home: policy.home) {
                 byID[id, default: []].append((url, .background))
             }
         }
@@ -552,7 +570,9 @@ struct AppUninstaller: Sendable {
 
     /// Re-checks one leftover and moves it to the Trash.
     func moveTrace(_ trace: AppTrace, of app: InstalledApp? = nil) throws -> URL {
+        guard !policy.isProtected(trace.url), !policy.hasProtectedDescendant(trace.url) else { throw TrashError.notEligible }
         if trace.kind == .system {
+            guard CanonicalPath.isDirect(trace.url) else { throw TrashError.changed }
             guard let app, Self.systemFolders(for: app).contains(where: { $0.path == trace.url.path }) else { throw TrashError.notEligible }
             guard TrashService.currentIdentity(trace.url) == trace.identity else { throw TrashError.changed }
             // Root-owned: the system asks for the administrator password.
@@ -567,6 +587,8 @@ struct AppUninstaller: Sendable {
         }
         guard FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)) == trace.identity else { throw TrashError.changed }
         try TrashService.ensureUnused(trace.url, isDirectory: trace.isDirectory)
+        guard CanonicalPath.isDirect(trace.url), TrashService.currentIdentity(trace.url) == trace.identity,
+              isAllowedTrace(trace.url) else { throw TrashError.changed }
         var resulting: NSURL?
         try FileManager.default.trashItem(at: trace.url, resultingItemURL: &resulting)
         return resulting as URL? ?? trace.url
@@ -585,7 +607,28 @@ struct UserLaunchAgent: Identifiable, Sendable {
     let label: String
     let program: String?
     let orphaned: Bool
+    var identity: FileIdentity? = nil
     var id: URL { url }
+
+    // An invisible external volume, inaccessible location or unresolved executable is not proof of removal.
+    static func missingLocalProgram(_ path: String, home: URL) -> Bool {
+        guard path.hasPrefix("/Applications/") || path.hasPrefix(home.path + "/"),
+              !path.hasPrefix("/Volumes/"), !path.hasPrefix(home.path + "/Library/CloudStorage/"),
+              !path.hasPrefix(home.path + "/Library/Mobile Documents/"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return false }
+        var info = stat()
+        guard lstat(path, &info) != 0, errno == ENOENT else { return false }
+        var parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        while parent.path != "/" {
+            if lstat(parent.path, &info) == 0 {
+                return (info.st_mode & S_IFMT) == S_IFDIR && CanonicalPath.isDirect(parent)
+                    && UInt64(info.st_dev) == TrashService.currentIdentity(home)?.device
+            }
+            guard errno == ENOENT else { return false }
+            parent.deleteLastPathComponent()
+        }
+        return false
+    }
 
     var category: Category {
         if orphaned { return .orphaned }
@@ -640,6 +683,13 @@ final class UninstallStore: ObservableObject {
     @Published var picked: Set<URL> = []
     @Published var orphans: [OrphanGroup]?
     @Published var pickedOrphans: Set<String> = []
+    private var declinedOrphans: Set<String> = []
+
+    private func resetOrphanSelection(_ groups: [OrphanGroup]) {
+        pickedOrphans = Set(groups.filter {
+            !SensitiveApps.matches($0.id) && $0.traces.allSatisfy { [.caches, .logs].contains($0.kind) }
+        }.map(\.id)).subtracting(declinedOrphans)
+    }
     @Published var showConfirm = false
     @Published var confirmDecided = false
     @Published var isWorking = false
@@ -657,7 +707,11 @@ final class UninstallStore: ObservableObject {
     /// App name to select once it is measured (`--select-app=` launch argument, for screenshots).
     var pendingSelection: String?
 
-    let policy = SafetyPolicy()
+    private let basePolicy = SafetyPolicy()
+    var policy: SafetyPolicy {
+        let paths = UserDefaults.standard.stringArray(forKey: ScanStore.ignoredKey) ?? []
+        return paths.isEmpty ? basePolicy : SafetyPolicy(home: basePolicy.home, extraProtected: paths.map { URL(fileURLWithPath: $0) })
+    }
     private var uninstaller: AppUninstaller { AppUninstaller(policy: policy) }
     private var loaded = false
 
@@ -776,8 +830,7 @@ final class UninstallStore: ObservableObject {
                 guard let self else { return }
                 self.orphans = orphans
                 self.launchAgents = agents
-                // The rules that find these are strict enough to clean them without asking.
-                self.pickedOrphans = Set(orphans.filter { !SensitiveApps.matches($0.id) }.map(\.id))
+                self.resetOrphanSelection(orphans)
                 self.isLoading = false
                 Self.saveCache(self.apps)
             }
@@ -828,7 +881,7 @@ final class UninstallStore: ObservableObject {
             Self.saveCache(detectedApps)
         }
         orphans = detectedOrphans
-        pickedOrphans = Set(detectedOrphans.filter { !SensitiveApps.matches($0.id) }.map(\.id))
+        resetOrphanSelection(detectedOrphans)
         launchAgents = agents
     }
 
@@ -865,7 +918,7 @@ final class UninstallStore: ObservableObject {
         selectedID = nil
         report = nil
         message = nil
-        pickedOrphans = Set((orphans ?? []).filter { !SensitiveApps.matches($0.id) }.map(\.id))
+        // Opening the page must not overwrite the user’s choices.
     }
 
     func selectLaunchAgents() {
@@ -886,6 +939,13 @@ final class UninstallStore: ObservableObject {
     func removeLaunchAgent(_ agent: UserLaunchAgent) {
         guard !isWorking, removingLaunchAgentID == nil else { return }
         pendingLaunchAgent = nil
+        let policy = self.policy
+        guard let identity = agent.identity, CanonicalPath.isDirect(agent.url),
+              !policy.isProtected(agent.url), !policy.hasProtectedDescendant(agent.url),
+              TrashService.currentIdentity(agent.url) == identity else {
+            message = "启动项受保护或已变化，请刷新后重试"
+            return
+        }
         removingLaunchAgentID = agent.id
         let uid = getuid()
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -902,6 +962,7 @@ final class UninstallStore: ObservableObject {
             var movedOK = false
             do {
                 var resulting: NSURL?
+                guard CanonicalPath.isDirect(agent.url), TrashService.currentIdentity(agent.url) == identity else { throw TrashError.changed }
                 try FileManager.default.trashItem(at: agent.url, resultingItemURL: &resulting)
                 movedOK = true
             } catch {}
@@ -927,18 +988,18 @@ final class UninstallStore: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         var items: [UserLaunchAgent] = []
         for file in files where file.pathExtension.lowercased() == "plist" {
-            guard CanonicalPath.isDirect(file),
+            guard CanonicalPath.isDirect(file), let identity = TrashService.currentIdentity(file),
                   let data = try? Data(contentsOf: file),
                   let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                   let label = dict["Label"] as? String else { continue }
             let program = (dict["Program"] as? String) ?? (dict["ProgramArguments"] as? [String])?.first
             let orphaned: Bool
             if let program, !program.isEmpty {
-                orphaned = !FileManager.default.fileExists(atPath: program)
+                orphaned = UserLaunchAgent.missingLocalProgram(program, home: home)
             } else {
                 orphaned = false
             }
-            items.append(UserLaunchAgent(url: file, label: label, program: program, orphaned: orphaned))
+            items.append(UserLaunchAgent(url: file, label: label, program: program, orphaned: orphaned, identity: identity))
         }
         return items.sorted {
             if $0.orphaned != $1.orphaned { return $0.orphaned }
@@ -946,8 +1007,13 @@ final class UninstallStore: ObservableObject {
         }
     }
 
+    private func hasSharedData(_ app: InstalledApp) -> Bool {
+        apps.contains { $0.id != app.id && !Set(app.bundleIDs).isDisjoint(with: $0.bundleIDs) }
+            || (!isRunning(app) && isAnyBundleIDRunning(app))
+    }
+
     private func pickDefaults(for app: InstalledApp) {
-        let siblingRunning = !isRunning(app) && isAnyBundleIDRunning(app)
+        let siblingRunning = hasSharedData(app)
         picked = Set((traces[app.id] ?? []).filter { trace in
             siblingRunning ? trace.kind == .app : AppUninstaller.pickedByDefault(trace)
         }.map(\.id))
@@ -966,7 +1032,12 @@ final class UninstallStore: ObservableObject {
     }
 
     func toggleOrphan(_ group: OrphanGroup) {
-        if pickedOrphans.contains(group.id) { pickedOrphans.remove(group.id) } else { pickedOrphans.insert(group.id) }
+        if pickedOrphans.remove(group.id) != nil {
+            declinedOrphans.insert(group.id)
+        } else {
+            declinedOrphans.remove(group.id)
+            pickedOrphans.insert(group.id)
+        }
     }
 
     func hasContainer(_ app: InstalledApp) -> Bool { uninstaller.hasContainer(app) }
@@ -990,13 +1061,19 @@ final class UninstallStore: ObservableObject {
         message = nil
         let leftovers = traces.filter { $0.kind != .app && picked.contains($0.id) }
         let uninstaller = self.uninstaller
-        let identity = traces.first { $0.kind == .app }?.identity
+        guard let identity = traces.first(where: { $0.kind == .app })?.identity,
+              uninstaller.stillMatches(app, identity: identity),
+              leftovers.isEmpty || !hasSharedData(app) else {
+            isWorking = false
+            message = "应用已变化、受到保护或与其他副本共享数据。请刷新后仅卸载应用本身。"
+            return
+        }
         NSWorkspace.shared.recycle([app.id]) { [weak self] moved, error in
             Task { @MainActor in
                 guard let self else { return }
                 var trashedApp = moved[app.id]
-                if trashedApp == nil, let error = error as NSError?, AppRecycle.permissionDenied(error), let identity,
-                   TrashService.currentIdentity(app.id) == identity, !self.isRunning(app) {
+                if trashedApp == nil, let error = error as NSError?, AppRecycle.permissionDenied(error),
+                   uninstaller.stillMatches(app, identity: identity), !self.isRunning(app) {
                     do {
                         trashedApp = try await Task.detached { try AppRecycle.authorizedTrash(app.id, identity: identity) }.value
                     } catch {

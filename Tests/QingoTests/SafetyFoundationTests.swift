@@ -46,7 +46,7 @@ struct SafetyFoundationTests {
         #expect(!AppUninstaller.pickedByDefault(trace("/Users/test/Library/Preferences/com.nssurge.surge-mac.plist", .preferences)))
         // The app bundle and its caches still go; ordinary apps keep their data picked.
         #expect(AppUninstaller.pickedByDefault(trace("/Users/test/Library/Caches/io.github.clash-verge-rev.clash-verge-rev", .caches)))
-        #expect(AppUninstaller.pickedByDefault(trace("/Users/test/Library/Application Support/com.example.editor", .support)))
+        #expect(!AppUninstaller.pickedByDefault(trace("/Users/test/Library/Application Support/com.example.editor", .support)))
     }
 
     /// A cache folder whose parent is a link into a protected place is not cleanable (Mole: ancestor symlinks).

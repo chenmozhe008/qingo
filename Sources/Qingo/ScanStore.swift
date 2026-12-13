@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QingoContracts
 import SwiftUI
 
 @MainActor
@@ -178,14 +179,10 @@ final class ScanStore: ObservableObject {
             SpaceAlert.sync(userInitiated: spaceAlertEnabled)
         }
     }
-    @Published var mcpAutoCleanEnabled: Bool = {
-        if let val = UserDefaults.standard.object(forKey: "mcpAutoCleanEnabled") as? Bool { return val }
-        return true
-    }() {
-        didSet {
-            UserDefaults.standard.set(mcpAutoCleanEnabled, forKey: "mcpAutoCleanEnabled")
-        }
+    @Published var mcpAutoCleanEnabled = UserDefaults.standard.bool(forKey: "mcpAutoCleanEnabled") {
+        didSet { UserDefaults.standard.set(mcpAutoCleanEnabled, forKey: "mcpAutoCleanEnabled") }
     }
+
     struct RecentCleanedEntry: Identifiable, Equatable {
         let id = UUID()
         let name: String
@@ -749,15 +746,23 @@ final class ScanStore: ObservableObject {
     nonisolated static func eligibleSmartOrphans(_ groups: [OrphanGroup], blockedPaths: Set<String>) -> [OrphanGroup] {
         groups.compactMap { group in
             guard !SensitiveApps.matches(group.id) else { return nil }
-            let traces = group.traces.filter { !blockedPaths.contains($0.url.path) }
+            let traces = group.traces.filter { [.caches, .logs].contains($0.kind) && !blockedPaths.contains($0.url.path) }
             let eligible = OrphanGroup(id: group.id, traces: traces)
             return eligible.bytes > 0 ? eligible : nil
         }
     }
 
     var safeOrphanGroups: [OrphanGroup] {
-        Self.eligibleSmartOrphans(uninstaller.orphans ?? [],
-                                  blockedPaths: Set(deferredOrphanFailures.map { $0.id.path }))
+        let selected = (uninstaller.orphans ?? []).filter { uninstaller.pickedOrphans.contains($0.id) }
+        let blocked = Set(deferredOrphanFailures.map { $0.id.path })
+        let candidates = Self.eligibleSmartOrphans(selected, blockedPaths: blocked)
+        return candidates.filter { group in
+            !group.traces.contains { trace in
+                ignoredPaths.contains { ignored in
+                    trace.url.path == ignored || trace.url.path.hasPrefix(ignored + "/") || ignored.hasPrefix(trace.url.path + "/")
+                }
+            }
+        }
     }
 
     var safeOrphanBytes: Int64 {
@@ -1423,10 +1428,11 @@ final class ScanStore: ObservableObject {
         guard !findings.isEmpty, !isCleaningAIHidden else { return }
         isCleaningAIHidden = true
         let home = policy.home
+        let ignored = Set((Array(ignoredPaths) + policy.extraProtectedRoots.map(\.path)).map { CanonicalPath.url(URL(fileURLWithPath: $0)).path })
         let libraries = EditorAppSpace.finalCutLibraries(from: shownItems)
         Task.detached(priority: .userInitiated) { [weak self] in
             let scanner = AIHiddenSpaceScanner(home: home, finalCutLibraries: libraries)
-            let outcome = scanner.trashFindings(findings)
+            let outcome = scanner.trashFindings(findings, excluding: ignored)
             let refreshed = scanner.scan()
             await MainActor.run {
                 guard let self else { return }
@@ -1845,8 +1851,7 @@ final class ScanStore: ObservableObject {
     private var resultsDirectory: URL { AppHome.resultsDirectory }
 
     private func resultURL(for key: String) -> URL {
-        let name = Data(key.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
-        return resultsDirectory.appending(path: "\(name).json")
+        Overview.file(for: key, in: resultsDirectory)
     }
 
     private static let baselineKey = "quick-baseline"

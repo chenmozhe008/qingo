@@ -15,14 +15,14 @@ struct QingoApp: App {
         if CommandLine.arguments.contains(AutoCleanCLI.argument) {
             let dryRun = CommandLine.arguments.contains("--dry-run")
             let jsonOutput = CommandLine.arguments.contains("--json")
-            let mode: AutoCleanCLI.Mode = {
-                if let idx = CommandLine.arguments.firstIndex(of: "--mode"),
-                   idx + 1 < CommandLine.arguments.count,
-                   let parsed = AutoCleanCLI.Mode(rawValue: CommandLine.arguments[idx + 1].lowercased()) {
-                    return parsed
-                }
-                return .deep
-            }()
+            if CommandLine.arguments.contains("--from-mcp"), !dryRun,
+               AppHome.isDemo || !UserDefaults.standard.bool(forKey: "mcpAutoCleanEnabled") {
+                exit(2)
+            }
+            guard let mode = AutoCleanCLI.requestedMode(Array(CommandLine.arguments.dropFirst()), dryRun: dryRun) else {
+                FileHandle.standardError.write(Data("请核对参数并指定 --mode quick 或 --mode deep。未清理任何文件。\n".utf8))
+                exit(2)
+            }
             exit(AutoCleanCLI.run(mode: mode, dryRun: dryRun, jsonOutput: jsonOutput, recordLog: !dryRun))
         }
         LegacyMigration.run()

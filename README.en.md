@@ -54,7 +54,7 @@ Native SwiftUI design · Deeply cleans app, video-editing, and developer caches 
 
 ### 3. Dedicated Tools & Agent Integration
 - **Space Lens** (directory-level Space Changes diff + per-folder purpose & safety explanations), **Large Files & Duplicates** (Quick Look + live Finder deletion sync), and **App Manager** (full uninstall, leftovers, and grouped LaunchAgents separating orphaned entries, apps, and local scripts).
-- **Agent Tools (MCP)**: copy the universal MCP config in Settings to let your Agent check disk health, run safe cache auto-clean (toggleable in Settings), or list large items for human review.
+- **Agent Tools (MCP)**: copy the universal MCP config in Settings to let your Agent check disk health, preview selected caches (MCP removal is off by default and requires opt-in plus an explicit mode and dry_run: false), or list large items for human review.
 
 ## Download & Build
 

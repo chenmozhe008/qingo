@@ -550,12 +550,12 @@ struct UninstallView: View {
                     }
                     let toolData = traces.filter { $0.kind == .toolData || $0.kind == .projects }
                     if toolData.count > 1 {
-                        mergedRow(toolData[0].kind.title, traces: toolData, amber: false, open: $store.showToolData, dataNote: store.dataNote(for: app))
+                        mergedRow(toolData[0].kind.title, traces: toolData, amber: false, open: $store.showToolData, dataNote: "默认保留：" + store.dataNote(for: app))
                         if store.showToolData {
                             ForEach(toolData) { trace in traceRow(trace).padding(.leading, 30) }
                         }
                     } else {
-                        ForEach(toolData) { trace in traceRow(trace, note: toolData[0].kind == .projects ? "默认保留" : nil) }
+                        ForEach(toolData) { trace in traceRow(trace, note: "默认保留") }
                     }
                     ForEach(traces.filter { $0.kind == .system }) { trace in traceRow(trace, note: "默认保留，可能含自行添加的 LUT；需管理员密码") }
                     slimSection(app)

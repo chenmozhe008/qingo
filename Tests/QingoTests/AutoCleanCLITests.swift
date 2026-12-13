@@ -6,7 +6,7 @@ final class AutoCleanCLITests: XCTestCase {
     private var fakeHome: URL!
 
     override func setUpWithError() throws {
-        fakeHome = FileManager.default.temporaryDirectory
+        fakeHome = try IsolatedFixture.root()
             .appendingPathComponent("qingo-autoclean-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
     }
@@ -35,13 +35,14 @@ final class AutoCleanCLITests: XCTestCase {
         }
 
         // Dry run first: nothing deleted
-        let dryReport = AutoCleanCLI.execute(home: fakeHome, dryRun: true, includeCLI: false)
+        let dryReport = AutoCleanCLI.execute(home: fakeHome, dryRun: true)
         XCTAssertTrue(dryReport.dryRun)
         XCTAssertTrue(fm.fileExists(atPath: codexCache.appendingPathComponent("cache.bin").path))
-        XCTAssertGreaterThanOrEqual(dryReport.freedBytes, 1_500_000)
+        XCTAssertEqual(dryReport.freedBytes, 0)
+        XCTAssertGreaterThanOrEqual(dryReport.estimatedBytes, 1_500_000)
 
         // Real run: allowlisted cache deleted, redlines & Trash untouched
-        let report = AutoCleanCLI.execute(home: fakeHome, dryRun: false, includeCLI: false)
+        let report = AutoCleanCLI.execute(home: fakeHome, dryRun: false)
         XCTAssertFalse(report.dryRun)
         XCTAssertFalse(fm.fileExists(atPath: codexCache.appendingPathComponent("cache.bin").path))
         XCTAssertTrue(fm.fileExists(atPath: recordingASR.appendingPathComponent("keep.bin").path))
@@ -50,7 +51,7 @@ final class AutoCleanCLITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(report.trashBytes, 1_500_000)
     }
 
-    func testDynamicElectronAndDeepModeProtectPersonalHistory() throws {
+    func testUnknownElectronAndDeepModeProtectPersonalHistory() throws {
         let fm = FileManager.default
         let payload = Data(repeating: 0x42, count: 1_500_000)
 
@@ -64,15 +65,15 @@ final class AutoCleanCLITests: XCTestCase {
             try payload.write(to: dir.appendingPathComponent("data.bin"))
         }
 
-        // Quick mode cleans dynamic Electron leaf cache, preserves Local Storage and does not touch Adobe deep cache
-        let quickReport = AutoCleanCLI.execute(home: fakeHome, mode: .quick, dryRun: false, includeCLI: false)
+        // Quick mode keeps unknown Electron folders, preserves Local Storage and does not touch Adobe deep cache
+        let quickReport = AutoCleanCLI.execute(home: fakeHome, mode: .quick, dryRun: false)
         XCTAssertEqual(quickReport.mode, "quick")
-        XCTAssertFalse(fm.fileExists(atPath: electronGPU.appendingPathComponent("data.bin").path))
+        XCTAssertTrue(fm.fileExists(atPath: electronGPU.appendingPathComponent("data.bin").path))
         XCTAssertTrue(fm.fileExists(atPath: electronLocalStorage.appendingPathComponent("data.bin").path))
         XCTAssertTrue(fm.fileExists(atPath: adobeMedia.appendingPathComponent("data.bin").path))
 
         // Deep mode cleans Adobe Media Cache, while strictly protecting Codex personal chat history
-        let deepReport = AutoCleanCLI.execute(home: fakeHome, mode: .deep, dryRun: false, includeCLI: false)
+        let deepReport = AutoCleanCLI.execute(home: fakeHome, mode: .deep, dryRun: false)
         XCTAssertEqual(deepReport.mode, "deep")
         XCTAssertFalse(fm.fileExists(atPath: adobeMedia.appendingPathComponent("data.bin").path))
         XCTAssertTrue(fm.fileExists(atPath: codexOldSession.appendingPathComponent("data.bin").path))

@@ -23,7 +23,7 @@ import Testing
 
 struct ToolPagesTests {
     private func makeHome() throws -> URL {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let home = try IsolatedFixture.root().appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         return home
     }
@@ -118,7 +118,7 @@ struct ToolPagesTests {
         #expect(relative == ["Applications/Sample.app", "Library/Application Support/Sample", "Library/Caches/\(id)",
                              "Library/Saved Application State/\(id).savedState", "Library/Preferences/\(id).plist",
                              "Library/Preferences/\(id).helper.plist", "Library/LaunchAgents/\(id).updater.plist"])
-        #expect(traces.allSatisfy { AppUninstaller.pickedByDefault($0) })
+        #expect(traces.allSatisfy { AppUninstaller.pickedByDefault($0) == [.app, .caches, .logs].contains($0.kind) })
         #expect(uninstaller.hasContainer(installed))
         // A leftover outside the allowed folders is refused even if asked.
         let outside = AppTrace(id: home.appending(path: "Documents"), kind: .support, bytes: 0, identity: FileIdentity(device: 0, inode: 0), isDirectory: true)
@@ -186,7 +186,7 @@ struct ToolPagesTests {
         }
         #expect(!AppUninstaller.pickedByDefault(trace(.projects)))
         #expect(!AppUninstaller.pickedByDefault(trace(.system)))
-        #expect(AppUninstaller.pickedByDefault(trace(.toolData)))
+        #expect(!AppUninstaller.pickedByDefault(trace(.toolData)))
         #expect(AppUninstaller.pickedByDefault(trace(.caches)))
     }
 

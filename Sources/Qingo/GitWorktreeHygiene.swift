@@ -242,7 +242,7 @@ struct GitWorktreeHygiene: Sendable {
                              tier: .protected, reason: "有活跃进程正在此目录工作", totalBytes: totalBytes, slimCaches: [], idleDays: idleDays)
             }
             return Entry(id: wtURL, name: wtURL.lastPathComponent, mainRepoURL: nil, branch: nil, baseBranch: nil,
-                         tier: .safeAuto, reason: "损坏的 Worktree 指针（原仓库元数据已不存在）", totalBytes: totalBytes, slimCaches: [], idleDays: idleDays)
+                         tier: .protected, reason: "暂时无法访问主仓库，请检查移动硬盘或仓库位置", totalBytes: totalBytes, slimCaches: [], idleDays: idleDays)
         }
 
         let mainRepoURL = Self.resolveMainRepo(fromGitDir: gitDir)

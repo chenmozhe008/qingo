@@ -19,7 +19,7 @@ struct AIHiddenSpaceScanner: Sendable {
 
         var title: String {
             switch self {
-            case .orphanProjectLog: "已删项目的遗留日志与工作区"
+            case .orphanProjectLog: "未找到原项目的日志与工作区"
             case .staleSessionOrMedia: "AI 陈旧对话日志与临时媒体"
             case .localModel: "本地大模型（按单个模型）"
             case .videoRenderCache: "影视软件渲染与代理缓存"
@@ -29,11 +29,11 @@ struct AIHiddenSpaceScanner: Sendable {
 
         var badge: String {
             switch self {
-            case .orphanProjectLog: "原项目已删 · 可放心清理"
+            case .orphanProjectLog: "原项目待核对 · 仅查看"
             case .staleSessionOrMedia: "陈旧记录 · 按需勾选"
             case .localModel: "模型文件 · 删后可重下"
             case .videoRenderCache: "仅显示占用 · 请在原应用中处理"
-            case .staleUpdaterOrCloud: "可重建缓存 · 移至废纸篓"
+            case .staleUpdaterOrCloud: "更新或同步状态待核对"
             }
         }
     }
@@ -48,6 +48,10 @@ struct AIHiddenSpaceScanner: Sendable {
         let tier: Tier
         let bytes: Int64
         let modified: Date?
+
+        var reviewOnly: Bool {
+            tier == .videoRenderCache || tier == .orphanProjectLog || tier == .staleUpdaterOrCloud
+        }
 
         var daysSinceModified: Int? {
             guard let modified else { return nil }
@@ -118,15 +122,15 @@ struct AIHiddenSpaceScanner: Sendable {
             let decodedPath = Self.resolveClaudeProjectPath(for: dir)
 
             if let decodedPath, !FileManager.default.fileExists(atPath: decodedPath) {
-                // Original project folder is gone -> orphan log!
+                // The workspace may be on a disconnected drive or temporarily inaccessible.
                 let projectName = URL(fileURLWithPath: decodedPath).lastPathComponent
                 out.append(Finding(
                     id: dir,
                     url: dir,
                     toolID: "claude-code",
                     toolName: "Claude Code",
-                    title: "已删项目 · \(projectName)",
-                    detail: "原项目已不存在（\(shortHomePath(decodedPath))），历史对话日志可放心清理。",
+                    title: "未找到项目 · \(projectName)",
+                    detail: "未找到原项目（\(shortHomePath(decodedPath))）。请检查权限和移动硬盘，保留历史记录与记忆。",
                     tier: .orphanProjectLog,
                     bytes: bytes,
                     modified: mod
@@ -333,8 +337,8 @@ struct AIHiddenSpaceScanner: Sendable {
                     url: dir,
                     toolID: ed.toolID,
                     toolName: ed.name,
-                    title: "已删工作区 · \(folderURL.lastPathComponent)",
-                    detail: "原项目已不存在（\(shortHomePath(folderPath))），\(ed.name) 残留的工作区索引与状态缓存可安全清理。",
+                    title: "未找到工作区 · \(folderURL.lastPathComponent)",
+                    detail: "未找到原项目（\(shortHomePath(folderPath))）。请在 \(ed.name) 中核对工作区。",
                     tier: .orphanProjectLog,
                     bytes: bytes,
                     modified: modificationDate(of: dir)
@@ -565,7 +569,7 @@ struct AIHiddenSpaceScanner: Sendable {
                     toolID: "telegram",
                     toolName: "Telegram",
                     title: "Telegram 云端媒体缓存",
-                    detail: "浏览频道和群组时下载的图片/视频缓存，移至废纸篓后需要查看时会从云端自动重新加载。",
+                    detail: "无法确认媒体是否仍可下载，请在 Telegram 中管理缓存。",
                     tier: .staleUpdaterOrCloud,
                     bytes: bytes,
                     modified: modificationDate(of: media)
@@ -588,7 +592,7 @@ struct AIHiddenSpaceScanner: Sendable {
                     toolID: "gdrive",
                     toolName: "Google Drive",
                     title: "Google Drive 离线内容缓存",
-                    detail: "Google Drive 文件流本地缓存，退出 Google Drive 后移至废纸篓不影响云端文件。",
+                    detail: "尚未核对同步状态，请在 Google Drive 中管理离线文件。",
                     tier: .staleUpdaterOrCloud,
                     bytes: bytes,
                     modified: modificationDate(of: cache)
@@ -602,7 +606,7 @@ struct AIHiddenSpaceScanner: Sendable {
     // MARK: Safe Reversible Trash Action
 
     /// Validates the URL stays strictly inside one of the allowlisted subtrees before moving to Trash.
-    func trashFindings(_ findings: [Finding]) -> (movedCount: Int, movedBytes: Int64, failedCount: Int) {
+    func trashFindings(_ findings: [Finding], excluding ignored: Set<String> = []) -> (movedCount: Int, movedBytes: Int64, failedCount: Int) {
         let allowedPrefixes = [
             home.appending(path: ".claude/projects/").path,
             home.appending(path: ".codex/sessions/").path,
@@ -631,7 +635,8 @@ struct AIHiddenSpaceScanner: Sendable {
         for item in findings {
             let path = CanonicalPath.url(item.url).path
             let allowed = allowedPrefixes.contains(where: { path.hasPrefix($0) })
-            guard item.tier != .videoRenderCache, !CreativeApp.isReviewCache(item.url),
+            guard !item.reviewOnly, !CreativeApp.isReviewCache(item.url),
+                  !ignored.contains(where: { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }),
                   !path.lowercased().split(separator: "/").contains(where: { $0.hasSuffix(".fcpbundle") }),
                   CanonicalPath.isDirect(item.url), allowed, !path.hasSuffix("/memory") else {
                 failed += 1

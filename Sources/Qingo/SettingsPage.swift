@@ -116,10 +116,10 @@ struct SettingsPage: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top, spacing: 14) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("允许 Agent 自动清理安全缓存")
+                                Text("允许 MCP 实际清理指定缓存")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(Theme.ink)
-                                Text("通过标准 MCP 协议，通用接入 Codex、Claude Code、Antigravity、WorkBuddy 等任意 Agent 工具。仅自动清理安全缓存并记录日志，个人文件与工程绝对保护。")
+                                Text("默认关闭，仍可检查和预览。开启后，已接入的助手可直接移除指定应用缓存，深度模式还包括部分媒体缓存和依赖包缓存。不会清空废纸篓。")
                                     .font(.system(size: 13))
                                     .foregroundStyle(Theme.ink2)
                                     .lineSpacing(3)

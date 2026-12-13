@@ -28,7 +28,7 @@ struct WorktreeAndSpaceLensTests {
 
         let fm = FileManager.default
 
-        // 1) Broken worktree pointer -> Tier 0 (safeAuto)
+        // 1) Missing Git metadata may mean an offline external volume, never auto-delete
         let brokenWT = tmp.appending(path: "broken-wt")
         try fm.createDirectory(at: brokenWT, withIntermediateDirectories: true)
         try "gitdir: /nonexistent/path/.git/worktrees/broken-wt\n".write(
@@ -70,7 +70,7 @@ struct WorktreeAndSpaceLensTests {
         let report = hygiene.scan(roots: [tmp], now: futureNow, activeCWDs: [])
 
         let byName = Dictionary(uniqueKeysWithValues: report.entries.map { ($0.name, $0) })
-        #expect(byName["broken-wt"]?.tier == .safeAuto)
+        #expect(byName["broken-wt"]?.tier == .protected)
         #expect(byName["wt-merged"]?.tier == .safeAuto)
         #expect(byName["wt-kept"]?.tier == .protected)
         #expect(byName["wt-slim"]?.tier == .slimmable)

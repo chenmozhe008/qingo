@@ -109,22 +109,22 @@ struct UpdateFeedTests {
         let url = try #require(URL(string: "https://github.com/chenmozhe008/qingo/releases/tag/v1.15.2"))
         let release = try #require(UpdateChecker.releaseFromPage(url))
         #expect(release.version == "1.15.2")
-        #expect(release.asset?.absoluteString == "https://github.com/chenmozhe008/qingo/releases/download/v1.15.2/Qingo-1.15.2.zip")
+        #expect(release.asset == nil && release.digest == nil)
         #expect(UpdateChecker.releaseFromPage(URL(string: "https://example.com/chenmozhe008/qingo/releases/tag/v1.15.2")!) == nil)
         #expect(UpdateChecker.releaseFromPage(URL(string: "https://github.com/chenmozhe008/qingo/releases/tag/not-a-version")!) == nil)
     }
 
     @Test func readsVersionZipDigestAndNotes() throws {
         let json = """
-        {"tag_name":"v1.14.0","html_url":"https://github.com/chenmozhe008/qingo/releases/tag/v1.14.0",
+        {"tag_name":"v1.14.0","draft":false,"prerelease":false,"html_url":"https://github.com/chenmozhe008/qingo/releases/tag/v1.14.0",
          "body":"简介\\n\\n## 下载安装\\n\\n- 不算\\n\\n## 1.14.0 更新内容\\n\\n- 一键更新\\n- 第二条\\n",
          "assets":[{"name":"Other.txt","browser_download_url":"https://x/other"},
-                   {"name":"Qingo-1.14.0.zip","browser_download_url":"https://x/q.zip","digest":"sha256:abc"}]}
+                   {"name":"Qingo-1.14.0.zip","state":"uploaded","browser_download_url":"https://github.com/chenmozhe008/qingo/releases/download/v1.14.0/Qingo-1.14.0.zip","digest":"sha256:abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"}]}
         """
         let release = try #require(UpdateChecker.parse(Data(json.utf8)))
         #expect(release.version == "1.14.0")
-        #expect(release.asset?.absoluteString == "https://x/q.zip")
-        #expect(release.digest == "sha256:abc")
+        #expect(release.asset?.absoluteString == "https://github.com/chenmozhe008/qingo/releases/download/v1.14.0/Qingo-1.14.0.zip")
+        #expect(release.digest == "sha256:abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd")
         #expect(release.notes == ["一键更新", "第二条"])
     }
 }
