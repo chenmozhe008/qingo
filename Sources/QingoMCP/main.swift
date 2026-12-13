@@ -7,7 +7,7 @@ import QingoContracts
 let protocolFallback = "2025-06-18"
 let homeURL = ProcessInfo.processInfo.environment["QINGO_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     ?? FileManager.default.homeDirectoryForCurrentUser
-let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.10"
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.11"
 
 struct ToolFailure: Error { let message: String }
 
@@ -222,7 +222,7 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
     guard ["quick","deep"].contains(mode) else { throw ToolFailure(message: "范围无效，请指定 quick 或 deep。") }
     let normalizedMode = mode
     if !dryRun && !isMCPAutoCleanEnabled() {
-        throw ToolFailure(message: "未授权 MCP 实际清理。仍可使用 dry_run: true 预览。如确需执行，请用户在「小清 → 设置 → Agent 工具接入」开启。")
+        throw ToolFailure(message: "未授权 MCP 实际清理。仍可使用 dry_run: true 预览。如确需执行，请用户在「小清 → 设置 → Agent 助手（MCP）→ 连接指南 → 清理权限」开启。")
     }
     guard let binary = resolveQingoBinary() else {
         throw ToolFailure(message: "未找到配套的小清主程序，请从已安装的小清应用中重新配置 MCP。")
@@ -243,7 +243,7 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
 
     guard proc.terminationStatus == 0,
           let json = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] else {
-        throw ToolFailure(message: "执行 L1 自动清理失败（退出码 \(proc.terminationStatus)）。")
+        throw ToolFailure(message: "小清未能完成请求，请在小清中检查可访问的范围后重试（退出码 \(proc.terminationStatus)）。")
     }
 
     return try renderCleanup(json, mode: normalizedMode, dryRun: dryRun)

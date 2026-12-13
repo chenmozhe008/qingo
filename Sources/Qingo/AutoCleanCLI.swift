@@ -212,6 +212,9 @@ enum AutoCleanCLI {
     private struct FileStamp: Equatable {
         let url: URL
         let inode: UInt64
+        let logicalSize: Int64
+        let birthSeconds: Int
+        let birthNanos: Int
         let seconds: Int
         let nanos: Int
         let bytes: Int64
@@ -222,11 +225,20 @@ enum AutoCleanCLI {
                   info.st_uid == getuid(), info.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
             self.url = url
             inode = info.st_ino
+            logicalSize = info.st_size
+            birthSeconds = info.st_birthtimespec.tv_sec
+            birthNanos = info.st_birthtimespec.tv_nsec
             seconds = info.st_ctimespec.tv_sec
             nanos = info.st_ctimespec.tv_nsec
             bytes = info.st_blocks * 512
         }
     }
+
+    // Never automate a mixed cache. Check package directories as well as files, before descending.
+    private static let protectedPayloads: Set<String> = [
+        "part", "download", "crdownload", "aria2", "partial", "lock",
+        "docc", "doccarchive", "xcarchive", "xcresult", "pages", "numbers", "key", "photoslibrary"
+    ]
 
     private static func inventory(_ url: URL, device: UInt64, policy: SafetyPolicy) -> [FileStamp]? {
         guard CanonicalPath.isDirect(url), TrashService.currentIdentity(url)?.device == device,
@@ -240,7 +252,8 @@ enum AutoCleanCLI {
             var info = stat()
             guard lstat(file.path, &info) == 0, UInt64(info.st_dev) == device, info.st_uid == getuid(),
                   info.st_flags & UInt32(SF_DATALESS) == 0, !policy.isProject(file),
-                  !["part", "download", "crdownload", "aria2", "partial", "lock"].contains(file.pathExtension.lowercased())
+                  !protectedPayloads.contains(file.pathExtension.lowercased()),
+                  !protectedPayloads.contains(String(file.lastPathComponent.lowercased().drop(while: { $0 == "." })))
             else { return nil }
             if (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { continue }
             guard let stamp = FileStamp(file, device: device) else { return nil }

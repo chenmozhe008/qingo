@@ -4,11 +4,62 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general = "通用"
     case cleanup = "清理策略"
-    case mcp = "AI 与 MCP"
+    case mcp = "Agent 助手（MCP）"
     case about = "关于"
     case releaseHistory = "更新记录"
 
     var id: Self { self }
+}
+
+/// Local configuration only. Never modify a client, contact a service, or start the helper here.
+struct QingoMCPSetup {
+    enum Format: String, CaseIterable, Identifiable {
+        case codex = "Codex CLI"
+        case claude = "Claude Code"
+        case json = "通用 stdio 配置"
+        var id: Self { self }
+    }
+
+    let path: String
+    init?(executable: URL? = Bundle.main.executableURL) {
+        guard let executable, executable.isFileURL else { return nil }
+        let helper = executable.deletingLastPathComponent().appending(path: "qingo-mcp")
+        let path = helper.path
+        guard path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil,
+              let values = try? helper.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        self.path = path
+    }
+
+    var prompt: String {
+        """
+        请在这台 Mac 上把「小清」添加到你的本机 MCP 配置。服务名 qingo，类型 stdio，参数留空。
+        可执行文件：\(path)
+        只合并这一项，保留其他服务和设置；已有同名项时先告诉我，不要覆盖。连接后只用 get_disk_health 查询可用空间，不要清理文件或修改小清的权限。
+        """
+    }
+
+    func snippet(_ format: Format) -> String? {
+        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        switch format {
+        case .codex:
+            // "mcp add" may replace a same-name service. Fail closed if get or its response changes.
+            return """
+            if [ "$(codex mcp get qingo --json 2>&1)" = "Error: No MCP server named 'qingo' found." ]; then
+              codex mcp add qingo -- \(quoted)
+            else
+              echo '未更改，请先核对 qingo 配置。'
+            fi
+            """
+        case .claude: return "claude mcp add --transport stdio --scope user qingo -- \(quoted)"
+        case .json:
+            let payload = ["mcpServers": ["qingo": ["command": path, "args": [String]()] as [String: Any]]]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload,
+                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+    }
 }
 
 /// Apple-style single-page inset-grouped Settings view (⌘, or sidebar "设置"),
@@ -22,31 +73,12 @@ struct SettingsPage: View {
         self.updates = store.updates
     }
 
-    @State private var copiedMCP = false
-
-    private var mcpBinaryPath: String {
-        if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appending(path: "qingo-mcp").path,
-           FileManager.default.isExecutableFile(atPath: bundled) {
-            return bundled
-        }
-        return "/Applications/小清.app/Contents/MacOS/qingo-mcp"
-    }
-
-    private var mcpBinaryReady: Bool {
-        FileManager.default.isExecutableFile(atPath: mcpBinaryPath)
-    }
-
-    private var mcpJSONSnippet: String {
-        """
-        {
-          "mcpServers": {
-            "qingo": {
-              "command": "\(mcpBinaryPath)"
-            }
-          }
-        }
-        """
-    }
+    @State private var mcpFormat: QingoMCPSetup.Format = .codex
+    @State private var showMCPConfiguration = false
+    @State private var confirmMCPCleanup = false
+    @State private var copyResult: (String, Bool)?
+    @State private var copyID = UUID()
+    private let mcpSetup = QingoMCPSetup()
 
     // A single navigation state lets the About menu and the in-page back button
     // return to the same section, even if the history is already open.
@@ -60,13 +92,15 @@ struct SettingsPage: View {
             VStack(spacing: 0) {
                 if store.settingsTab == .releaseHistory {
                     changelogDrillDown
+                } else if store.settingsTab == .mcp {
+                    mcpGuide
                 } else {
                     mainSettingsView
                 }
             }
             // Honor both the About menu and repeated requests while Settings is open.
             .onReceive(store.$settingsTab) { tab in
-                guard tab != .releaseHistory else { return }
+                guard tab != .releaseHistory && tab != .mcp else { return }
                 Task { @MainActor in
                     await Task.yield()
                     guard store.settingsTab == tab else { return }
@@ -139,59 +173,34 @@ struct SettingsPage: View {
                     }
                 }
 
-                // 2. Agent 工具接入（默认展开，通用 MCP 配置）
-                settingsGroup("Agent 工具接入（MCP）") {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .top, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("允许 MCP 实际清理指定缓存")
+                // 2. The bundled stdio helper and the user's deletion permission are independent.
+                settingsGroup("Agent 助手（MCP）") {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 9) {
+                                Label(mcpSetup == nil ? "组件不可用" : "可连接",
+                                      systemImage: mcpSetup == nil ? "exclamationmark.circle" : "checkmark.circle.fill")
                                     .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Theme.ink)
-                                Text("默认关闭，仍可检查和预览。开启后，已接入的助手可直接移除指定应用缓存，深度模式还包括部分媒体缓存和依赖包缓存。不会清空废纸篓。")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.ink2)
-                                    .lineSpacing(3)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .foregroundStyle(mcpSetup == nil ? Theme.ink2 : Theme.green)
+                                if mcpSetup != nil {
+                                    Text(store.mcpAutoCleanEnabled ? "已允许清理指定缓存" : "仅检查和预览")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.ink2)
+                                }
                             }
-                            Spacer(minLength: 8)
-                            Toggle("", isOn: $store.mcpAutoCleanEnabled)
-                                .toggleStyle(.switch)
-                                .labelsHidden()
+                            mcpNote(mcpSetup == nil ? "请打开完整安装的小清，再按指南连接。" : "查询可用空间，找出占用大户，预览可清理的缓存。")
                         }
-
-                        HStack(spacing: 12) {
-                            Button {
-                                AppInfo.copy(mcpJSONSnippet)
-                                copiedMCP = true
-                            } label: {
-                                Label(
-                                    copiedMCP ? "已复制通用 MCP 配置" : "复制通用 MCP 配置",
-                                    systemImage: copiedMCP ? "checkmark" : "doc.on.doc"
-                                )
-                            }
-                            .buttonStyle(ToolbarButtonStyle(tinted: true))
-
-                            Spacer()
-
-                            if mcpBinaryReady {
-                                Label("已内置就绪", systemImage: "checkmark.circle.fill")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Theme.green)
-                            }
+                        Spacer(minLength: 4)
+                        Button { navigate(to: .mcp) } label: {
+                            Label("连接指南", systemImage: "book")
                         }
-
-                        Text(mcpBinaryPath)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Theme.ink2)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill(0.05)))
+                        .buttonStyle(ToolbarButtonStyle(tinted: false))
+                        .fixedSize()
+                        .accessibilityIdentifier("qingo.settings.mcp.guide")
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
                 }
-                .id(SettingsTab.mcp)
 
                 // 3. 关于与更新
                 settingsGroup("关于与更新") {
@@ -286,6 +295,199 @@ struct SettingsPage: View {
         } else {
             UpdateButton(checker: updates, busy: store.isCleaning)
         }
+    }
+
+    // MARK: - Local Agent setup
+
+    private func mcpNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.ink2)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func mcpCopy(_ title: String, value: String, primary: Bool = false) -> some View {
+        Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            let copied = pasteboard.setString(value, forType: .string)
+            let token = UUID()
+            copyID = token
+            copyResult = (title, copied)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if copyID == token { copyResult = nil }
+            }
+        } label: {
+            if let result = copyResult, result.0 == title {
+                Label(result.1 ? "已复制" : "复制失败", systemImage: result.1 ? "checkmark" : "exclamationmark.circle")
+            } else {
+                Label(title, systemImage: "doc.on.doc")
+            }
+        }
+        .buttonStyle(ToolbarButtonStyle(tinted: primary))
+        .fixedSize()
+    }
+
+    private func mcpAction(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(Theme.blue)
+                .frame(width: 18)
+            Text(title).font(.system(size: 14, weight: .medium))
+                .frame(width: 92, alignment: .leading)
+            mcpNote(detail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private var mcpGuide: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button { navigate(to: .general) } label: {
+                    Label("返回设置", systemImage: "chevron.left")
+                }
+                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                .keyboardShortcut("[", modifiers: .command)
+                .accessibilityIdentifier("qingo.settings.mcp.back")
+                Text("Agent 助手（MCP）")
+                    .font(.system(size: 20, weight: .bold))
+                Spacer()
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 12)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    settingsGroup("助手能做什么") {
+                        mcpAction("internaldrive", "查询可用空间", "区分现在可用的空间、系统可清除的空间和交换空间。")
+                        rowDivider
+                        mcpAction("chart.bar", "查看 AI 占用", "查看 Codex 会话、Claude Code 项目和本地模型占用了多少空间。")
+                        rowDivider
+                        mcpAction("list.bullet", "列出待确认项", "查看最近 24 小时内深度体检记录的大文件和聊天软件占用。")
+                        rowDivider
+                        mcpAction("eye", "预览清理", "列出快速或深度清理会涉及的缓存，不删除文件。")
+                    }
+
+                    settingsGroup("第一次使用") {
+                        mcpConnection
+                    }
+
+                    settingsGroup("可接入的助手") {
+                        mcpClients
+                    }
+
+                    settingsGroup("清理权限") {
+                        mcpPermission
+                    }
+                }
+                .frame(maxWidth: 740, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var mcpConnection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let setup = mcpSetup {
+                HStack(spacing: 12) {
+                    mcpNote("把配置指令发给支持本机 MCP 的助手。连接后，试着问它：")
+                    Spacer(minLength: 4)
+                    mcpCopy("复制配置指令", value: setup.prompt, primary: true)
+                }
+                Text("“用小清查一下，我的 Mac 现在还有多少可用空间？”")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                mcpNote("查询可用空间无需完全磁盘访问权限。未读取的项目不计入结果。")
+            } else {
+                mcpNote("未找到随小清安装的连接程序。请使用完整的应用程序重新安装，再复制配置。")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var mcpClients: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            mcpNote("Codex CLI、Claude Code 可用命令添加。其他助手需支持本机 MCP（stdio）。")
+            if let setup = mcpSetup {
+                DisclosureGroup("手动配置", isExpanded: $showMCPConfiguration) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("助手", selection: $mcpFormat) {
+                            ForEach(QingoMCPSetup.Format.allCases) { format in
+                                Text(format.rawValue).tag(format)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .onChange(of: mcpFormat) { _, _ in copyResult = nil }
+                        if let snippet = setup.snippet(mcpFormat) {
+                            mcpNote(mcpFormat == .json ? "适用于使用 mcpServers 的助手。只合并 qingo 这一项，不要覆盖原配置。"
+                                    : "已配置过 qingo？请先核对，勿重复添加。首次使用可在终端运行以下命令。")
+                            Text(verbatim: snippet)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 8))
+                            HStack {
+                                mcpCopy(mcpFormat == .json ? "复制配置" : "复制命令", value: snippet)
+                                mcpCopy("复制程序路径", value: setup.path)
+                            }
+                        }
+                        mcpNote("服务名 qingo，参数留空。若没看到工具，请确认路径并重新连接助手。")
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 13, weight: .medium))
+            }
+            mcpNote("配置指令和检查结果可能包含本机路径，请只交给你信任的助手。")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var mcpPermission: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("允许助手清理指定缓存")
+                    .font(.system(size: 14, weight: .medium))
+                mcpNote(store.mcpAutoCleanEnabled
+                        ? "已授权。助手可直接删除指定缓存，不再逐次询问。关闭后仍可检查和预览。"
+                        : "默认关闭。检查和预览不需要此权限。")
+            }
+            Spacer(minLength: 8)
+            Toggle("允许助手清理指定缓存", isOn: Binding(
+                get: { store.mcpAutoCleanEnabled },
+                set: { requested in
+                    if requested { confirmMCPCleanup = true }
+                    else { store.mcpAutoCleanEnabled = false }
+                }))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .accessibilityIdentifier("qingo.settings.mcp.cleanup")
+            .disabled(!store.mcpAutoCleanEnabled && mcpSetup == nil)
+            .alert("允许助手直接清理缓存？", isPresented: $confirmMCPCleanup) {
+                Button("取消", role: .cancel) {}
+                Button("允许清理", role: .destructive) {
+                    if mcpSetup != nil { store.mcpAutoCleanEnabled = true }
+                }
+            } message: {
+                Text("开启后，已连接的助手可直接删除指定应用缓存，深度清理还包括部分媒体缓存和依赖包缓存。小清不会逐次询问，也不会清空废纸篓。")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     // MARK: - In-Window Changelog Drill-Down (Reuses Release Card Flow)
