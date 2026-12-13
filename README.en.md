@@ -6,7 +6,7 @@
 
 **A free, open-source, powerful Mac disk cleaner**
 
-Native SwiftUI design · Deeply cleans app, video-editing, and developer caches while safely protecting chats, projects, and personal data; built-in MCP support for Agent tools
+See where space went, review large files and manage rebuildable caches. Local MCP support is optional.
 
 [⬇️ Download Latest Release](https://github.com/chenmozhe008/qingo/releases/latest) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [简体中文](README.md)
 
@@ -25,46 +25,43 @@ Native SwiftUI design · Deeply cleans app, video-editing, and developer caches 
 
 ---
 
-## Why Use Qingo?
-
-1. **No pricey subscriptions, no risky cracked apps**: Commercial Mac cleaners cost a lot every year, and running cracked apps across your personal files is a security risk. Qingo is **100% free and MIT open source**—every rule is inspectable in code.
-2. **Powerful cleanup with strict safety**: Directly reclaims gigabytes from video-editing render caches, Electron app caches, developer package caches, old Xcode simulators, stale updaters, and runtime Swap bloat—while moving items to the Trash with undo support and hard-protecting chats, editing projects, code repos, and personal data.
-3. **Built for modern Agent workflows**: Clean native SwiftUI interface plus a built-in stdio MCP server (`qingo-mcp`) that connects with **Codex, Claude Code, Antigravity, WorkBuddy**, and other MCP-compatible Agent tools.
-
----
-
 ## Overview
 
 ### 1. Quick Clean & Deep Check
-- **Quick Clean** reclaims safe everyday browser and app caches in seconds.
-- **Deep Check** maps your entire disk into intuitive categories, breaks down real free space vs. purgeable vs. runtime Swap, and suggests one-click Mac restart when Swap is bloated after long uptime.
+- Check common app caches or review larger folders and files. Available space, system-purgeable space and swap are reported separately.
+- Moving files to Trash does not immediately free storage. Directly removed caches bypass Trash and cannot be restored.
 
 <p align="center">
   <img src="docs/images/deep-check.png" alt="Qingo Deep Check" width="900">
 </p>
 
-### 2. App Space Cleanup (Per-App Organization)
-- **Video Editing**: directly cleans **DaVinci Resolve** (`CacheClip`, `OptimizedMedia`, `ProxyMedia`), **Final Cut Pro** (`Render Files`), **Adobe** (`Common/Media Cache Files`, `Peak Files`, `Team Projects Cache`, After Effects disk cache), and **Jianying / CapCut** caches without touching projects or source footage.
-- **Apps & Developer Tools**: detects dynamic Electron app leaf caches (protecting cookies & local storage), Xcode DeviceSupport & 90-day unused simulators, old Playwright browsers (keeps newest), Homebrew / pnpm / npm / uv / pip / Yarn / Bun / SwiftPM / CocoaPods / Go / Conda / Gradle caches, >7-day stale app updaters, and finished or idle AI coding temporary worktrees (Claude Code / Codex) with fail-closed guards.
-- **Personal Data Protection**: WeChat / WeCom / Feishu chat records stay locked; Codex monthly chat histories are collapsed and unselected by default.
+### 2. Review storage by app
+- Final Cut Pro and DaVinci Resolve library and render media are shown for review, not cleanup. Some Adobe shared media caches can be cleaned independently.
+- Qingo checks common developer caches. Standalone Swift module caches may be moved to Trash only if they are in local temporary storage, have been idle for at least 14 days and pass content and usage checks. Qingo does not clean Xcode DerivedData wholesale.
+- Manage chat records in their original apps. The MCP cleanup tool does not delete chat histories or models.
 
 <p align="center">
   <img src="docs/images/app-space.png" alt="Qingo App Space Cleanup" width="900">
 </p>
 
-### 3. Dedicated Tools & Agent Integration
-- **Space Lens** (directory-level Space Changes diff + per-folder purpose & safety explanations), **Large Files & Duplicates** (Quick Look + live Finder deletion sync), and **App Manager** (full uninstall, leftovers, and grouped LaunchAgents separating orphaned entries, apps, and local scripts).
-- **Agent Tools (MCP)**: copy the universal MCP config in Settings to let your Agent check disk health, preview selected caches (MCP removal is off by default and requires opt-in plus an explicit mode and dry_run: false), or list large items for human review.
+### 3. Space Lens, files and apps
+Inspect changes in folder sizes, preview large and duplicate files, and review related files before uninstalling an app. Support files and preferences are kept by default.
+
+### 4. Optional local MCP integration
+1. Open **设置 → Agent 助手（MCP）** and click **复制配置指令**. Give the instruction to a trusted local stdio MCP client. Merge the new entry without overwriting existing settings. Codex CLI configuration was tested in isolation. For Claude Code or other clients, check their local MCP instructions.
+2. Start with a disk check or a preview. No Full Disk Access is required to connect, but results depend on permissions. Review your client’s privacy settings before sharing paths or storage details.
+3. Actual cache removal is off by default. Turning on **允许助手清理缓存** allows all connected assistants to directly remove specified caches without additional confirmation in Qingo. **Direct removal bypasses Trash and cannot be undone.**
+
+`run_safe_autoclean` previews by default. Only after an explicit user request and opt-in, specify `mode: quick` or `mode: deep` and `dry_run: false`. Deep mode adds selected Adobe, pip and npm caches. Arbitrary paths are not accepted. See the [allowlist](Sources/Qingo/AutoCleanCLI.swift).
 
 ## Download & Build
 
 Requires **macOS 14 Sonoma+** and **Apple Silicon (M1 or newer)**.
 
 - Download the latest `Qingo-<version>.zip` from [Releases](https://github.com/chenmozhe008/qingo/releases/latest), unzip, and drag **小清.app** into `/Applications`.
-- First launch (not Apple-notarized): open **System Settings → Privacy & Security → Open Anyway**, or run:
-  ```sh
-  xattr -dr com.apple.quarantine /Applications/小清.app
-  ```
+- Releases use the project's fixed self-signed certificate, not Apple notarization. Verify the source and SHA-256 first. If macOS displays a developer warning, review it in System Settings → Privacy & Security.
+- In-app installation requires matching release metadata, a unique archive and a valid SHA-256.
+
 - Build from source:
   ```sh
   git clone https://github.com/chenmozhe008/qingo.git
