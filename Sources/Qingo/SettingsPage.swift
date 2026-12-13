@@ -13,13 +13,6 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
 /// Local configuration only. Never modify a client, contact a service, or start the helper here.
 struct QingoMCPSetup {
-    enum Format: String, CaseIterable, Identifiable {
-        case codex = "Codex CLI"
-        case claude = "Claude Code"
-        case json = "通用 stdio 配置"
-        var id: Self { self }
-    }
-
     let path: String
     init?(executable: URL? = Bundle.main.executableURL) {
         guard let executable, executable.isFileURL else { return nil }
@@ -33,32 +26,15 @@ struct QingoMCPSetup {
     }
 
     var prompt: String {
+        // This is a configuration description, not a command to be run automatically.
+        let service = ["command": path, "args": [String]()] as [String: Any]
+        guard let data = try? JSONSerialization.data(withJSONObject: service, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let config = String(data: data, encoding: .utf8) else { return "" }
+        return """
+        请在这台 Mac 上为「小清」添加本机 MCP 服务 qingo（stdio）。按你的配置格式只合并这一项，保留其他设置。
+        \(config)
+        若已有 qingo，请先核对并告诉我，不要覆盖。连接后只调用 get_disk_health 查询可用空间，本次不要清理文件，也不要修改清理权限。
         """
-        请在这台 Mac 上把「小清」添加到你的本机 MCP 配置。服务名 qingo，类型 stdio，参数留空。
-        可执行文件：\(path)
-        只合并这一项，保留其他服务和设置；已有同名项时先告诉我，不要覆盖。连接后只用 get_disk_health 查询可用空间，不要清理文件或修改小清的权限。
-        """
-    }
-
-    func snippet(_ format: Format) -> String? {
-        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        switch format {
-        case .codex:
-            // "mcp add" may replace a same-name service. Fail closed if get or its response changes.
-            return """
-            if [ "$(codex mcp get qingo --json 2>&1)" = "Error: No MCP server named 'qingo' found." ]; then
-              codex mcp add qingo -- \(quoted)
-            else
-              echo '未更改，请先核对 qingo 配置。'
-            fi
-            """
-        case .claude: return "claude mcp add --transport stdio --scope user qingo -- \(quoted)"
-        case .json:
-            let payload = ["mcpServers": ["qingo": ["command": path, "args": [String]()] as [String: Any]]]
-            guard let data = try? JSONSerialization.data(withJSONObject: payload,
-                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return nil }
-            return String(data: data, encoding: .utf8)
-        }
     }
 }
 
@@ -73,10 +49,8 @@ struct SettingsPage: View {
         self.updates = store.updates
     }
 
-    @State private var mcpFormat: QingoMCPSetup.Format = .codex
-    @State private var showMCPConfiguration = false
     @State private var confirmMCPCleanup = false
-    @State private var copyResult: (String, Bool)?
+    @State private var copyResult: Bool?
     @State private var copyID = UUID()
     private let mcpSetup = QingoMCPSetup()
 
@@ -92,15 +66,13 @@ struct SettingsPage: View {
             VStack(spacing: 0) {
                 if store.settingsTab == .releaseHistory {
                     changelogDrillDown
-                } else if store.settingsTab == .mcp {
-                    mcpGuide
                 } else {
                     mainSettingsView
                 }
             }
             // Honor both the About menu and repeated requests while Settings is open.
             .onReceive(store.$settingsTab) { tab in
-                guard tab != .releaseHistory && tab != .mcp else { return }
+                guard tab != .releaseHistory else { return }
                 Task { @MainActor in
                     await Task.yield()
                     guard store.settingsTab == tab else { return }
@@ -173,34 +145,13 @@ struct SettingsPage: View {
                     }
                 }
 
-                // 2. The bundled stdio helper and the user's deletion permission are independent.
+                // Opening Settings, scrolling to this card and copying the prompt never grant cleanup.
                 settingsGroup("Agent 助手（MCP）") {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 9) {
-                                Label(mcpSetup == nil ? "组件不可用" : "可连接",
-                                      systemImage: mcpSetup == nil ? "exclamationmark.circle" : "checkmark.circle.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(mcpSetup == nil ? Theme.ink2 : Theme.green)
-                                if mcpSetup != nil {
-                                    Text(store.mcpAutoCleanEnabled ? "已允许清理指定缓存" : "仅检查和预览")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.ink2)
-                                }
-                            }
-                            mcpNote(mcpSetup == nil ? "请打开完整安装的小清，再按指南连接。" : "查询可用空间，找出占用大户，预览可清理的缓存。")
-                        }
-                        Spacer(minLength: 4)
-                        Button { navigate(to: .mcp) } label: {
-                            Label("连接指南", systemImage: "book")
-                        }
-                        .buttonStyle(ToolbarButtonStyle(tinted: false))
-                        .fixedSize()
-                        .accessibilityIdentifier("qingo.settings.mcp.guide")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
+                    mcpConnection
+                    rowDivider
+                    mcpPermission
                 }
+                .id(SettingsTab.mcp)
 
                 // 3. 关于与更新
                 settingsGroup("关于与更新") {
@@ -307,167 +258,66 @@ struct SettingsPage: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func mcpCopy(_ title: String, value: String, primary: Bool = false) -> some View {
+    private func copyPrompt(_ value: String) -> some View {
         Button {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             let copied = pasteboard.setString(value, forType: .string)
             let token = UUID()
             copyID = token
-            copyResult = (title, copied)
+            copyResult = copied
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 if copyID == token { copyResult = nil }
             }
         } label: {
-            if let result = copyResult, result.0 == title {
-                Label(result.1 ? "已复制" : "复制失败", systemImage: result.1 ? "checkmark" : "exclamationmark.circle")
+            if let copied = copyResult {
+                Label(copied ? "已复制" : "复制失败", systemImage: copied ? "checkmark" : "exclamationmark.circle")
             } else {
-                Label(title, systemImage: "doc.on.doc")
+                Label("复制配置指令", systemImage: "doc.on.doc")
             }
         }
-        .buttonStyle(ToolbarButtonStyle(tinted: primary))
+        .buttonStyle(ToolbarButtonStyle(tinted: true))
         .fixedSize()
-    }
-
-    private func mcpAction(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol)
-                .foregroundStyle(Theme.blue)
-                .frame(width: 18)
-            Text(title).font(.system(size: 14, weight: .medium))
-                .frame(width: 92, alignment: .leading)
-            mcpNote(detail)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-    }
-
-    private var mcpGuide: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { navigate(to: .general) } label: {
-                    Label("返回设置", systemImage: "chevron.left")
-                }
-                .buttonStyle(ToolbarButtonStyle(tinted: false))
-                .keyboardShortcut("[", modifiers: .command)
-                .accessibilityIdentifier("qingo.settings.mcp.back")
-                Text("Agent 助手（MCP）")
-                    .font(.system(size: 20, weight: .bold))
-                Spacer()
-            }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 12)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    settingsGroup("助手能做什么") {
-                        mcpAction("internaldrive", "查询可用空间", "区分现在可用的空间、系统可清除的空间和交换空间。")
-                        rowDivider
-                        mcpAction("chart.bar", "查看 AI 占用", "查看 Codex 会话、Claude Code 项目和本地模型占用了多少空间。")
-                        rowDivider
-                        mcpAction("list.bullet", "列出待确认项", "查看最近 24 小时内深度体检记录的大文件和聊天软件占用。")
-                        rowDivider
-                        mcpAction("eye", "预览清理", "列出快速或深度清理会涉及的缓存，不删除文件。")
-                    }
-
-                    settingsGroup("第一次使用") {
-                        mcpConnection
-                    }
-
-                    settingsGroup("可接入的助手") {
-                        mcpClients
-                    }
-
-                    settingsGroup("清理权限") {
-                        mcpPermission
-                    }
-                }
-                .frame(maxWidth: 740, alignment: .leading)
-                .padding(.horizontal, 32)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
-            }
-        }
+        .accessibilityIdentifier("qingo.settings.mcp.copy")
+        .help("指令包含小清的安装路径，请只发给信任的助手。不会自动修改配置。")
     }
 
     private var mcpConnection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let setup = mcpSetup {
-                HStack(spacing: 12) {
-                    mcpNote("把配置指令发给支持本机 MCP 的助手。连接后，试着问它：")
-                    Spacer(minLength: 4)
-                    mcpCopy("复制配置指令", value: setup.prompt, primary: true)
+        VStack(alignment: .leading, spacing: 9) {
+            mcpNote("查可用空间和 AI 缓存，找出需要你确认的大文件，也能预览可清理项。")
+            if let setup = mcpSetup, !setup.prompt.isEmpty {
+                HStack(spacing: 10) {
+                    Text("把指令发给信任的助手。接入无需完全磁盘访问。")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    copyPrompt(setup.prompt)
                 }
-                Text("“用小清查一下，我的 Mac 现在还有多少可用空间？”")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.ink)
+                mcpNote("接好后试试：「先预览可清项」或「帮我清理安全缓存」。")
                     .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                mcpNote("查询可用空间无需完全磁盘访问权限。未读取的项目不计入结果。")
+                mcpNote("可接入 Codex CLI、Claude Code 及其他支持本机 MCP（stdio）的助手。")
             } else {
-                mcpNote("未找到随小清安装的连接程序。请使用完整的应用程序重新安装，再复制配置。")
+                mcpNote("未找到可用的连接组件。请重新安装完整的小清。")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private var mcpClients: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            mcpNote("Codex CLI、Claude Code 可用命令添加。其他助手需支持本机 MCP（stdio）。")
-            if let setup = mcpSetup {
-                DisclosureGroup("手动配置", isExpanded: $showMCPConfiguration) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker("助手", selection: $mcpFormat) {
-                            ForEach(QingoMCPSetup.Format.allCases) { format in
-                                Text(format.rawValue).tag(format)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .onChange(of: mcpFormat) { _, _ in copyResult = nil }
-                        if let snippet = setup.snippet(mcpFormat) {
-                            mcpNote(mcpFormat == .json ? "适用于使用 mcpServers 的助手。只合并 qingo 这一项，不要覆盖原配置。"
-                                    : "已配置过 qingo？请先核对，勿重复添加。首次使用可在终端运行以下命令。")
-                            Text(verbatim: snippet)
-                                .font(.system(size: 12, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 8))
-                            HStack {
-                                mcpCopy(mcpFormat == .json ? "复制配置" : "复制命令", value: snippet)
-                                mcpCopy("复制程序路径", value: setup.path)
-                            }
-                        }
-                        mcpNote("服务名 qingo，参数留空。若没看到工具，请确认路径并重新连接助手。")
-                    }
-                    .padding(.top, 8)
-                }
-                .font(.system(size: 13, weight: .medium))
-            }
-            mcpNote("配置指令和检查结果可能包含本机路径，请只交给你信任的助手。")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 13)
     }
 
     private var mcpPermission: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("允许助手清理指定缓存")
+                Text("允许助手清理缓存")
                     .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.ink)
                 mcpNote(store.mcpAutoCleanEnabled
-                        ? "已授权。助手可直接删除指定缓存，不再逐次询问。关闭后仍可检查和预览。"
-                        : "默认关闭。检查和预览不需要此权限。")
+                        ? "所有已连接的助手可直接删除指定的可重建缓存，不进废纸篓。不能处理的项目会跳过。"
+                        : "默认关闭。授权后可直接删除指定的可重建缓存，不进废纸篓。不能处理的项目会跳过。")
             }
             Spacer(minLength: 8)
-            Toggle("允许助手清理指定缓存", isOn: Binding(
+            Toggle("允许助手清理缓存", isOn: Binding(
                 get: { store.mcpAutoCleanEnabled },
                 set: { requested in
                     if requested { confirmMCPCleanup = true }
@@ -480,10 +330,10 @@ struct SettingsPage: View {
             .alert("允许助手直接清理缓存？", isPresented: $confirmMCPCleanup) {
                 Button("取消", role: .cancel) {}
                 Button("允许清理", role: .destructive) {
-                    if mcpSetup != nil { store.mcpAutoCleanEnabled = true }
+                    if QingoMCPSetup() != nil { store.mcpAutoCleanEnabled = true }
                 }
             } message: {
-                Text("开启后，已连接的助手可直接删除指定应用缓存，深度清理还包括部分媒体缓存和依赖包缓存。小清不会逐次询问，也不会清空废纸篓。")
+                Text("开启后，所有已连接的助手均可直接删除指定应用缓存，深度清理还包括部分媒体缓存和依赖包缓存。小清不会逐次询问，直接清理的缓存不进废纸篓，无法撤销。不会清空废纸篓。")
             }
         }
         .padding(.horizontal, 16)

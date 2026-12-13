@@ -24,15 +24,16 @@ struct AgentGuideTests {
         try Data().write(to: helper)
         try verify(QingoMCPSetup(executable: app) == nil, "non-executable helper unavailable")
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
-        guard let setup = QingoMCPSetup(executable: app),
-              let json = setup.snippet(.json), let payload = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]],
-              let data = payload["mcpServers"]?["qingo"] else { throw Rejected(message: "setup") }
-        try verify(data["command"] as? String == helper.path && (data["args"] as? [String]) == [], "JSON exact command with spaces and quote marks")
-        let quoted = "'" + helper.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let cmd = setup.snippet(.codex) ?? ""
-        try verify(cmd.contains("codex mcp get qingo --json") && cmd.contains("codex mcp add qingo -- " + quoted) && cmd.contains("未更改"), "Codex named service guard and quoted path")
-        try verify(setup.snippet(.claude) == "claude mcp add --transport stdio --scope user qingo -- " + quoted, "Claude command quoted")
-        try verify(["合并", "不要覆盖", "get_disk_health", "不要清理", helper.path].allSatisfy { setup.prompt.contains($0) }, "merge, diagnosis only")
+        guard let setup = QingoMCPSetup(executable: app) else { throw Rejected(message: "setup") }
+        let lines = setup.prompt.components(separatedBy: "\n")
+        guard lines.count == 3, let data = try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any] else {
+            throw Rejected(message: "configuration")
+        }
+        try verify(Set(data.keys) == ["command", "args"] && data["command"] as? String == helper.path
+            && (data["args"] as? [String]) == [], "exact path including spaces and quote marks")
+        try verify(["qingo", "stdio", "合并", "不要覆盖", "get_disk_health", "不要清理"].allSatisfy { setup.prompt.contains($0) },
+                   "merge, no overwrite, diagnosis only")
+        try verify(!setup.prompt.contains("dry_run: false") && !setup.prompt.contains("mcp add"), "no writes in setup")
         let other = base.appending(path: "other")
         try fm.moveItem(at: helper, to: other)
         try fm.createSymbolicLink(at: helper, withDestinationURL: other)

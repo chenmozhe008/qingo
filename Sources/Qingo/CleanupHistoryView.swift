@@ -97,8 +97,8 @@ struct CleanupHistoryView: View {
         let disclosureTitle: String
         switch entry.resolvedDisposition {
         case .purged:
-            dispositionText = "直接永久释放 \(count) 项（不可恢复）"
-            disclosureTitle = "查看已永久释放的 \(entry.moved.count) 项"
+            dispositionText = "直接清理 \(count) 项（不可恢复）"
+            disclosureTitle = "查看已直接清理的 \(entry.moved.count) 项"
         case .emptiedTrash:
             dispositionText = "清空废纸篓 \(count) 项（不可恢复）"
             disclosureTitle = "查看已清空的 \(entry.moved.count) 项"

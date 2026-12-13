@@ -102,9 +102,15 @@ enum Diagnostics {
 
         lines.append("")
         if let last = CleanupLog.load().first {
-            let bytes = last.moved.reduce(Int64(0)) { $0 + $1.bytes }
+            let bytes = last.effectiveBytes
             let time = last.date.formatted(.dateTime.year().month().day().hour().minute())
-            lines.append("最近一次\(last.action)：\(time)，移到废纸篓 \(last.moved.count) 项，共 \(ByteFormat.string(bytes))"
+            let operation: String
+            switch last.resolvedDisposition {
+            case .trashed: operation = "移到废纸篓"
+            case .purged: operation = "直接清理"
+            case .emptiedTrash: operation = "清空废纸篓"
+            }
+            lines.append("最近一次\(last.action)：\(time)，\(operation) \(last.effectiveCount) 项，共 \(ByteFormat.string(bytes))"
                          + (last.failedCount > 0 ? "，\(last.failedCount) 项未清理" : ""))
             for reason in (last.failureReasons ?? [:]).sorted(by: { $0.key < $1.key }) {
                 lines.append("  \(reason.value) 项未清理，\(reason.key)")

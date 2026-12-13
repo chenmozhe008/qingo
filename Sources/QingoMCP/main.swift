@@ -7,7 +7,7 @@ import QingoContracts
 let protocolFallback = "2025-06-18"
 let homeURL = ProcessInfo.processInfo.environment["QINGO_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     ?? FileManager.default.homeDirectoryForCurrentUser
-let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.11"
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.12"
 
 struct ToolFailure: Error { let message: String }
 
@@ -199,9 +199,13 @@ func scanAISpace(minMB: Int) -> String {
 // MARK: - Tool 3: run_safe_autoclean (Universal L1 Autonomous Cleanup for Any MCP Agent)
 
 func isMCPAutoCleanEnabled() -> Bool {
-    guard ProcessInfo.processInfo.environment["QINGO_HOME"] == nil,
-          let defaults = UserDefaults(suiteName: "io.github.chenmozhe008.qingo"),
-          let stored = defaults.object(forKey: "mcpAutoCleanEnabled") as? NSNumber,
+    guard ProcessInfo.processInfo.environment["QINGO_HOME"] == nil else { return false }
+    let hostID = "io.github.chenmozhe008.qingo"
+    // Do not construct a suite with our own identifier; macOS rejects that initializer.
+    // Choose exactly one domain. Missing or malformed values must never fall back to another.
+    let defaults: UserDefaults? = Bundle.main.bundleIdentifier == hostID
+        ? .standard : UserDefaults(suiteName: hostID)
+    guard let stored = defaults?.object(forKey: "mcpAutoCleanEnabled") as? NSNumber,
           CFGetTypeID(stored) == CFBooleanGetTypeID() else { return false }
     return stored.boolValue
 }
@@ -222,7 +226,7 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
     guard ["quick","deep"].contains(mode) else { throw ToolFailure(message: "范围无效，请指定 quick 或 deep。") }
     let normalizedMode = mode
     if !dryRun && !isMCPAutoCleanEnabled() {
-        throw ToolFailure(message: "未授权 MCP 实际清理。仍可使用 dry_run: true 预览。如确需执行，请用户在「小清 → 设置 → Agent 助手（MCP）→ 连接指南 → 清理权限」开启。")
+        throw ToolFailure(message: "未授权清理，本次没有删除文件。请先告知用户，可用 dry_run: true 预览；如需直接清理，请用户在「小清 → 设置 → Agent 助手（MCP）」开启「允许助手清理缓存」。")
     }
     guard let binary = resolveQingoBinary() else {
         throw ToolFailure(message: "未找到配套的小清主程序，请从已安装的小清应用中重新配置 MCP。")
@@ -241,6 +245,9 @@ func runSafeAutoclean(mode: String, dryRun: Bool) throws -> String {
     let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
     proc.waitUntilExit()
 
+    if !dryRun, proc.terminationStatus == 2 {
+        throw ToolFailure(message: "未能确认当前清理授权或设置，本次未执行。请核对小清设置中的「允许助手清理缓存」。")
+    }
     guard proc.terminationStatus == 0,
           let json = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] else {
         throw ToolFailure(message: "小清未能完成请求，请在小清中检查可访问的范围后重试（退出码 \(proc.terminationStatus)）。")
@@ -266,11 +273,12 @@ func renderCleanup(_ json: [String: Any], mode: String, dryRun: Bool) throws -> 
         let change = delta.int64Value
         let text = !measured ? "未知" : change == 0 ? "无变化"
             : (change > 0 ? "增加 " : "减少 ") + formatBytes(change.magnitude > UInt64(Int64.max) ? Int64.max : Int64(change.magnitude))
-        lines.append("已处理 \(count("cleaned")) 项，移除的缓存文件约 \(formatBytes(removed.int64Value))（含部分处理）。")
-        lines.append("磁盘可用空间净变化：\(text)。此变化也受其他进程影响。")
+        let partial = count("partial") > 0 ? "（含部分处理）" : ""
+        lines.append("已直接清理 \(count("cleaned")) 项，移除的缓存约 \(formatBytes(removed.int64Value))\(partial)，未移入废纸篓。")
+        lines.append(measured ? "磁盘可用空间净变化：\(text)。此变化也受其他进程影响。" : "未能测量可用空间净变化，无法确认实际释放量。")
     }
     lines.append("跳过 \(count("skipped")) 项，失败或部分完成 \(incomplete) 项。")
-    for item in items.prefix(15) {
+    for item in items {
         let status = item["status"] as? String ?? ""
         let label = ["dry_run":"候选", "cleaned":"已处理", "partial":"部分完成", "failed":"失败", "skipped":"跳过"][status] ?? "未知"
         let note = (item["note"] as? String).map { "，" + $0 } ?? ""
@@ -370,7 +378,7 @@ func makeToolsSpec() -> [[String: Any]] {
     ],
     [
         "name": "run_safe_autoclean",
-        "description": "默认只预览。实际移除固定缓存需要用户在小清中开启 MCP 实清，并明确指定 mode 和 dry_run: false。下载、工作副本、历史会话、更新暂存与云盘离线文件不参与。",
+        "description": "默认只预览。用户明确要求清理安全缓存时传 mode: quick 和 dry_run: false，明确要求深度清理时才传 deep。已授权时直接处理指定缓存，跳过受保护或占用中的项目，无须打开小清再次确认。若未授权请提示用户。任意路径、下载、历史会话、工作副本及废纸篓不在范围内。",
         "annotations": ["readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false],
         "inputSchema": [
             "type": "object",

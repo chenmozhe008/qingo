@@ -126,8 +126,15 @@ enum AutoCleanCLI {
     ) -> Int32 {
         let saved = UserDefaults.standard.object(forKey: "ignoredPaths")
         guard saved == nil || saved is [String] else { return 2 }
+        let fromMCP = CommandLine.arguments.contains("--from-mcp")
         let report = execute(home: home, mode: mode, dryRun: dryRun, recordLog: recordLog,
-                             excluded: (saved as? [String] ?? []).map { URL(fileURLWithPath: $0) })
+                             excluded: (saved as? [String] ?? []).map { URL(fileURLWithPath: $0) },
+                             stillAuthorized: {
+            guard fromMCP else { return true }
+            guard !AppHome.isDemo, let flag = UserDefaults.standard.object(forKey: "mcpAutoCleanEnabled") as? NSNumber,
+                  CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+            return flag.boolValue
+        })
         if jsonOutput {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -148,9 +155,9 @@ enum AutoCleanCLI {
         mode: Mode = .quick,
         dryRun: Bool = true,
         recordLog: Bool = false,
-        excluded: [URL] = []
+        excluded: [URL] = [],
+        stillAuthorized: () -> Bool = { true }
     ) -> Report {
-        let fm = FileManager.default
         let root = CanonicalPath.url(home)
         let policy = SafetyPolicy(home: root, extraProtected: excluded)
         let before = VolumeSpaceReading.read(at: root)
@@ -161,16 +168,25 @@ enum AutoCleanCLI {
         let start = Date()
         for (name, path) in targets {
             let url = root.appending(path: path)
-            guard fm.fileExists(atPath: url.path) else { continue }
             func record(_ status: String, _ bytes: Int64 = 0, _ note: String? = nil) {
                 items.append(CleanedItem(name: name, path: url.path, kind: "cache", bytes: bytes, status: status, note: note))
             }
-            guard let device, before != nil,
-                  Date().timeIntervalSince(start) < 120,
-                  let files = inventory(url, device: device, policy: policy) else {
-                record("skipped", 0, "受保护、扫描未完成或无法确认状态")
+            var target = stat()
+            guard lstat(url.path, &target) == 0 else {
+                if errno != ENOENT { record("skipped", 0, "没有访问权限或目录不可用") }
                 continue
             }
+            guard dryRun || stillAuthorized() else {
+                record("skipped", 0, "清理授权已失效，后续操作已停止")
+                break
+            }
+            guard let device, before != nil, Date().timeIntervalSince(start) < 120 else {
+                record("skipped", 0, "无法确认磁盘状态或检查已超时")
+                continue
+            }
+            let files: [FileStamp]
+            do { files = try inventory(url, device: device, policy: policy) }
+            catch { record("skipped", 0, error.localizedDescription); continue }
             let bytes = files.reduce(Int64(0)) { $0 + $1.bytes }
             guard bytes >= 1_048_576 else { continue }
             do { try TrashService.ensureUnused(url) } catch {
@@ -181,22 +197,35 @@ enum AutoCleanCLI {
                 record("dry_run", bytes)
                 continue
             }
-            guard let current = inventory(url, device: device, policy: policy), current == files,
+            guard let current = try? inventory(url, device: device, policy: policy), current == files,
                   VolumeSpaceReading.read(at: root)?.uuid == before?.uuid else {
                 record("skipped", 0, "检查期间缓存或磁盘已变化")
                 continue
             }
-            // Never recursively remove a directory: late arrivals and changed entries are not on this plan.
+            // A single mixed/locked group must not block independent eligible groups. Revocation must.
             var removed: Int64 = 0
-            var failed = false
+            var interruption: String?
+            var revoked = false
             for file in files {
+                guard stillAuthorized() else {
+                    revoked = true
+                    interruption = "清理授权已失效，后续操作已停止"
+                    break
+                }
                 guard Date().timeIntervalSince(start) < 120, CanonicalPath.isDirect(file.url),
-                      FileStamp(file.url, device: device) == file,
-                      unlink(file.url.path) == 0 else { failed = true; break }
+                      FileStamp(file.url, device: device) == file else {
+                    interruption = "缓存已变化或检查超时"
+                    break
+                }
+                guard unlink(file.url.path) == 0 else {
+                    interruption = errno == EACCES || errno == EPERM ? "没有移除权限" : "无法移除，已保留剩余文件"
+                    break
+                }
                 removed += file.bytes
             }
             if removed > 0 { moved.append((url, removed)) }
-            record(failed ? (removed > 0 ? "partial" : "failed") : "cleaned", removed, failed ? "缓存已变化或无法移除" : nil)
+            record(interruption == nil ? "cleaned" : (removed > 0 ? "partial" : "skipped"), removed, interruption)
+            if revoked { break }
         }
         let trash = root.appending(path: ".Trash")
         let summary = report(mode: mode, dryRun: dryRun, before: before, after: VolumeSpaceReading.read(at: root),
@@ -204,7 +233,7 @@ enum AutoCleanCLI {
         if recordLog && !dryRun && !moved.isEmpty {
             CleanupLog.record("AI \(mode.label)", moved: moved,
                               failedCount: items.filter { ["failed", "partial"].contains($0.status) }.count,
-                              summaryCount: moved.count, summaryBytes: summary.removedBytes)
+                              disposition: .purged, summaryCount: moved.count, summaryBytes: summary.removedBytes)
         }
         return summary
     }
@@ -235,31 +264,48 @@ enum AutoCleanCLI {
     }
 
     // Never automate a mixed cache. Check package directories as well as files, before descending.
+    private static let incompletePayloads: Set<String> = ["part", "download", "crdownload", "aria2", "partial", "lock"]
     private static let protectedPayloads: Set<String> = [
-        "part", "download", "crdownload", "aria2", "partial", "lock",
         "docc", "doccarchive", "xcarchive", "xcresult", "pages", "numbers", "key", "photoslibrary"
     ]
 
-    private static func inventory(_ url: URL, device: UInt64, policy: SafetyPolicy) -> [FileStamp]? {
+    private enum InventoryIssue: String, LocalizedError {
+        case unsafe = "受保护、链接或磁盘不一致"
+        case asset = "含工程、归档或个人资料"
+        case busy = "含锁文件或未完成的下载"
+        case access = "没有读写权限或目录不可用"
+        case changed = "文件状态已变化或无法核对"
+        var errorDescription: String? { rawValue }
+    }
+
+    private static func inventory(_ url: URL, device: UInt64, policy: SafetyPolicy) throws -> [FileStamp] {
         guard CanonicalPath.isDirect(url), TrashService.currentIdentity(url)?.device == device,
               !policy.isProtected(url), !policy.hasProtectedDescendant(url),
-              AppUpdateStaging(home: policy.home).root(containing: url.path) == nil else { return nil }
+              AppUpdateStaging(home: policy.home).root(containing: url.path) == nil else { throw InventoryIssue.unsafe }
+        guard access(url.path, R_OK | W_OK | X_OK) == 0 else { throw InventoryIssue.access }
         var failed = false
         guard let entries = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
-                                                        errorHandler: { _, _ in failed = true; return false }) else { return nil }
+                                                        errorHandler: { _, _ in failed = true; return false }) else { throw InventoryIssue.access }
         var files: [FileStamp] = []
         for case let file as URL in entries {
             var info = stat()
-            guard lstat(file.path, &info) == 0, UInt64(info.st_dev) == device, info.st_uid == getuid(),
-                  info.st_flags & UInt32(SF_DATALESS) == 0, !policy.isProject(file),
-                  !protectedPayloads.contains(file.pathExtension.lowercased()),
-                  !protectedPayloads.contains(String(file.lastPathComponent.lowercased().drop(while: { $0 == "." })))
-            else { return nil }
-            if (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { continue }
-            guard let stamp = FileStamp(file, device: device) else { return nil }
+            guard lstat(file.path, &info) == 0 else { throw InventoryIssue.changed }
+            guard UInt64(info.st_dev) == device, info.st_uid == getuid(),
+                  info.st_flags & UInt32(SF_DATALESS) == 0 else { throw InventoryIssue.unsafe }
+            let ext = file.pathExtension.lowercased()
+            let name = String(file.lastPathComponent.lowercased().drop(while: { $0 == "." }))
+            guard !incompletePayloads.contains(ext), !incompletePayloads.contains(name) else { throw InventoryIssue.busy }
+            guard !policy.isProject(file), !protectedPayloads.contains(ext),
+                  !protectedPayloads.contains(name) else { throw InventoryIssue.asset }
+            if (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) {
+                guard access(file.path, R_OK | W_OK | X_OK) == 0 else { throw InventoryIssue.access }
+                continue
+            }
+            guard let stamp = FileStamp(file, device: device) else { throw InventoryIssue.unsafe }
             files.append(stamp)
         }
-        return failed ? nil : files.sorted { $0.url.path < $1.url.path }
+        if failed { throw InventoryIssue.access }
+        return files.sorted { $0.url.path < $1.url.path }
     }
 
     private static func directorySize(at url: URL) -> Int64 {
