@@ -7,7 +7,7 @@ import QingoContracts
 let protocolFallback = "2025-06-18"
 let homeURL = ProcessInfo.processInfo.environment["QINGO_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     ?? FileManager.default.homeDirectoryForCurrentUser
-let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.8"
+let serverVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.26.9"
 
 struct ToolFailure: Error { let message: String }
 

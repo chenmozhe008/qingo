@@ -6,6 +6,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case cleanup = "清理策略"
     case mcp = "AI 与 MCP"
     case about = "关于"
+    case releaseHistory = "更新记录"
 
     var id: Self { self }
 }
@@ -14,7 +15,13 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 /// with an in-window drill-down for 「更新记录」 reusing Qingo's release card flow.
 struct SettingsPage: View {
     @ObservedObject var store: ScanStore
-    @State private var showingChangelog = false
+    @ObservedObject private var updates: UpdateChecker
+
+    init(store: ScanStore) {
+        self.store = store
+        self.updates = store.updates
+    }
+
     @State private var copiedMCP = false
 
     private var mcpBinaryPath: String {
@@ -41,11 +48,31 @@ struct SettingsPage: View {
         """
     }
 
+    // A single navigation state lets the About menu and the in-page back button
+    // return to the same section, even if the history is already open.
+    func navigate(to tab: SettingsTab) {
+        if tab == .releaseHistory { store.loadReleaseHistory() }
+        withAnimation(.easeOut(duration: 0.16)) { store.settingsTab = tab }
+    }
+
     var body: some View {
-        if showingChangelog {
-            changelogDrillDown
-        } else {
-            mainSettingsView
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if store.settingsTab == .releaseHistory {
+                    changelogDrillDown
+                } else {
+                    mainSettingsView
+                }
+            }
+            // Honor both the About menu and repeated requests while Settings is open.
+            .onReceive(store.$settingsTab) { tab in
+                guard tab != .releaseHistory else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard store.settingsTab == tab else { return }
+                    proxy.scrollTo(tab == .cleanup ? SettingsTab.general : tab, anchor: .top)
+                }
+            }
         }
     }
 
@@ -57,6 +84,7 @@ struct SettingsPage: View {
                 Text("设置")
                     .font(.system(size: 24, weight: .bold))
                     .padding(.top, 8)
+                    .id(SettingsTab.general)
 
                 // 1. 通用
                 settingsGroup("通用") {
@@ -163,38 +191,52 @@ struct SettingsPage: View {
                     }
                     .padding(16)
                 }
+                .id(SettingsTab.mcp)
 
                 // 3. 关于与更新
                 settingsGroup("关于与更新") {
-                    settingsRow("当前版本") {
-                        HStack(spacing: 10) {
-                            Text("v\(AppInfo.version)\(AppInfo.isDev ? " 开发版" : "")")
-                                .font(.system(size: 13.5, weight: .medium))
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("当前版本")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                            Text("\(AppInfo.version)（\(AppInfo.build)）\(AppInfo.isDev ? " · 开发版" : "")")
+                                .font(.system(size: 13))
                                 .foregroundStyle(Theme.ink2)
                                 .monospacedDigit()
-                            Button("检查更新") {
-                                store.updates.checkFromMenu()
-                            }
-                            .buttonStyle(ToolbarButtonStyle(tinted: false))
-                            Button("更新记录 ›") {
-                                store.loadReleaseHistory()
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    showingChangelog = true
-                                }
-                            }
-                            .buttonStyle(ToolbarButtonStyle(tinted: false))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        Spacer(minLength: 8)
+                        updateAction
+                            .fixedSize()
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+
+                    rowDivider
+
+                    Button {
+                        navigate(to: .releaseHistory)
+                    } label: {
+                        settingsRow("更新记录") {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.ink3)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("更新记录")
+                    .accessibilityIdentifier("qingo.settings.history")
 
                     rowDivider
 
                     settingsRow("自动检查更新") {
-                        Toggle("", isOn: Binding(
-                            get: { store.updates.automatic },
-                            set: { store.updates.automatic = $0 }
-                        ))
-                        .toggleStyle(.switch)
-                        .labelsHidden()
+                        Toggle("自动检查更新", isOn: $updates.automatic)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
                     }
 
                     rowDivider
@@ -221,11 +263,32 @@ struct SettingsPage: View {
                         }
                     }
                 }
+                .id(SettingsTab.about)
             }
             .frame(maxWidth: 660, alignment: .leading)
             .padding(.horizontal, 36)
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var updateAction: some View {
+        if updates.isCheckingManually {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("正在检查…").foregroundStyle(Theme.ink2)
+            }
+        } else if updates.phase == .idle, let release = updates.available {
+            Button("查看新版本 \(release.version)") { updates.offerAvailable() }
+                .buttonStyle(ToolbarButtonStyle(tinted: true))
+                .disabled(store.isCleaning)
+        } else if updates.phase == .idle {
+            Button("检查更新") { updates.checkFromMenu() }
+                .buttonStyle(ToolbarButtonStyle(tinted: false))
+                .disabled(store.isCleaning)
+        } else {
+            UpdateButton(checker: updates, busy: store.isCleaning)
         }
     }
 
@@ -242,9 +305,7 @@ struct SettingsPage: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        showingChangelog = false
-                    }
+                    navigate(to: .about)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left")
@@ -302,8 +363,8 @@ struct SettingsPage: View {
                                     .frame(height: 24)
                                     .background(Capsule().fill(Theme.blueFill))
 
-                                if index == 0 {
-                                    Text("最新")
+                                if release.isCurrent {
+                                    Text("当前使用")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(Theme.blue)
                                         .padding(.horizontal, 8)

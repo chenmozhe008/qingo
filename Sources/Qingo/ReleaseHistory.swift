@@ -8,6 +8,11 @@ struct HistoryEntry: Identifiable, Equatable, Sendable {
     let isDevelopment: Bool
 
     var id: String { version + (isDevelopment ? "-dev" : "-release") }
+
+    var isCurrent: Bool { matches(version: AppInfo.version, development: AppInfo.isDev) }
+    func matches(version: String, development: Bool) -> Bool {
+        self.version == version && isDevelopment == development
+    }
 }
 
 /// Ported from Shandian Download: merges local `CHANGELOG.md` development/offline records with

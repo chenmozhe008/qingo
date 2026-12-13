@@ -488,8 +488,8 @@ struct AboutView: View {
                             .frame(height: 24)
                             .background(Capsule().fill(Theme.blueFill))
 
-                        if index == 0 {
-                            Text("最新")
+                        if release.isCurrent {
+                            Text("当前使用")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(Theme.blue)
                                 .padding(.horizontal, 8)

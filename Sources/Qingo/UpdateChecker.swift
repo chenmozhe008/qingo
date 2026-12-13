@@ -47,6 +47,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     @Published private(set) var available: Release?
+    @Published private(set) var isCheckingManually = false
     @Published private(set) var phase: Phase = .idle
     private var automaticTask: Task<Void, Never>?
     private var fetchTask: Task<Release?, Never>?
@@ -209,8 +210,11 @@ final class UpdateChecker: ObservableObject {
 
     /// The menu's 检查更新…: asks now and says what it found.
     func checkFromMenu() {
+        guard !isCheckingManually, phase == .idle else { return }
+        isCheckingManually = true
         Task {
             let release = await check()
+            isCheckingManually = false
             if let release, Self.isNewer(release.version, than: AppInfo.version) {
                 offer(release)
             } else {

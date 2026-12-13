@@ -17,6 +17,9 @@ struct ReleaseHistoryTests {
         #expect(rows[0].notes == ["本机改动"])
         #expect(rows[1].notes == ["正式版说明"])
         #expect(rows[1].page != nil)
+        #expect(rows.filter { $0.matches(version: "1.24.0", development: true) } == [rows[0]])
+        #expect(rows.filter { $0.matches(version: "1.24.0", development: false) } == [rows[1]])
+        #expect(!rows.contains { $0.matches(version: "1.24.1", development: true) })
     }
 
     @Test
