@@ -63,6 +63,12 @@ struct SpaceLensGuardTests {
         lens.toggleCollector(work)
         try expect(lens.collector.count == 1 && lens.validatedTrashTarget(work) == work.url, "ordinary folder before exclusion")
         state.ignored = [keep.url.path]
+        if ["/private/var/", "/private/tmp/", "/private/etc/"].contains(where: { keep.url.path.hasPrefix($0) }) {
+            state.ignored = [String(keep.url.path.dropFirst("/private".count))]
+            try expect(lens.validatedTrashTarget(work) == nil, "macOS alias also excludes the already-selected parent")
+            try expect(lens.validatedTrashTarget(leaf) == nil, "macOS alias also excludes descendants")
+            state.ignored = [keep.url.path]
+        }
         try expect(lens.validatedTrashTarget(lens.collector[0]) == nil, "new exclusion blocks already-selected parent")
         try expect(lens.validatedTrashTarget(keep) == nil, "ignored item")
         try expect(lens.validatedTrashTarget(leaf) == nil, "child of ignored directory")

@@ -19,117 +19,152 @@ struct SpaceLensPage: View {
     }
 
     private var isExternalVolume: Bool {
-        CanonicalPath.url(lens.currentDirectory).path.hasPrefix("/Volumes/")
+        lens.currentDirectory.path.hasPrefix("/Volumes/")
     }
 
     private var capacity: (total: Int64, free: Int64)? {
         let target = lens.showCategoryMap ? store.policy.home : lens.currentDirectory
-        return store.volumeCapacity(for: target)
+        return store.volumeCapacity(for: target, cacheOnly: true)
+    }
+    private var measuring: Bool {
+        lens.showCategoryMap ? store.measuringSpaceMap != nil : (lens.isLoading && !lens.isPaused)
+    }
+
+    private func loadCurrentMode() {
+        if lens.showCategoryMap {
+            store.measureSpaceMapIfNeeded()
+        } else {
+            lens.enterDirectoryPage()
+        }
     }
 
     var body: some View {
         GeometryReader { proxy in
-            ScrollView {
-                GlassGroup {
-                    VStack(alignment: .leading, spacing: 16) {
-                        // Header
-                        HStack(alignment: .center, spacing: 12) {
-                            IconTile(symbol: "chart.pie.fill", tint: Theme.violet, size: 38)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("空间透视").font(.system(size: 21, weight: .bold))
-                                if let cap = capacity, cap.total > 0 {
-                                    let used = max(cap.total - cap.free, 0)
-                                    let prefix = lens.showCategoryMap ? "内置启动盘 · " : ""
-                                    Text("\(prefix)共 \(ByteFormat.string(cap.total))，已用 \(ByteFormat.string(used))，可用 \(ByteFormat.string(cap.free))")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.ink2)
-                                        .monospacedDigit()
-                                } else {
-                                    Text("查看整台 Mac 与外接磁盘的真实空间去向，支持按分类色块或按目录逐层深入。")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Theme.ink2)
-                                }
-                            }
-                            Spacer(minLength: 12)
-                            Picker("", selection: Binding(
-                                get: { lens.showCategoryMap ? Mode.category : Mode.directory },
-                                set: { lens.showCategoryMap = ($0 == .category) }
-                            )) {
-                                ForEach(Mode.allCases) { item in
-                                    Text(item.rawValue).tag(item)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 148)
-                            Button(store.measuringSpaceMap != nil || lens.isLoading ? "正在统计…" : "重新统计") {
-                                if lens.showCategoryMap || !isExternalVolume {
-                                    store.measureSpaceMap()
-                                }
-                                if !lens.showCategoryMap {
-                                    lens.navigate(to: lens.currentDirectory)
-                                }
-                            }
-                            .buttonStyle(ToolbarButtonStyle(tinted: true))
-                            .disabled(store.measuringSpaceMap != nil || lens.isLoading)
-                        }
-
-                        if lens.showCategoryMap {
-                            SpaceMapPage(store: store, embedded: true, embeddedCompact: proxy.size.width < 920)
-                        } else {
-                        // Volume / Folder Picker (replaces bloated sidebar volume list)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                volumeChip(title: "个人文件夹", icon: "house.fill", url: store.policy.home)
-                                volumeChip(title: "应用程序", icon: "app.badge.fill", url: URL(fileURLWithPath: "/Applications"))
-                                ForEach(store.externalVolumes, id: \.self) { vol in
-                                    volumeChip(title: vol.lastPathComponent, icon: "externaldrive.fill", url: vol)
-                                }
-                                ForEach(store.savedFolders, id: \.self) { folder in
-                                    volumeChip(title: folder.lastPathComponent, icon: "folder.fill", url: folder)
-                                }
-                                Button {
-                                    chooseExploreFolder()
-                                } label: {
-                                    Label("选择文件夹…", systemImage: "plus")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(Theme.ink2)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill(0.05)))
-                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        // Apple Storage–style capacity bar only for startup disk (prevents mixing startup & external disk data)
-                        if !isExternalVolume, let map = store.spaceMap {
-                            storageSummaryBar(map)
-                        }
-
-                        // Direct Interactive Drill-Down Explorer (zero popups!)
-                        SpaceLensInlineView(store: lens)
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    if proxy.size.width >= 680 {
+                        IconTile(symbol: "chart.pie.fill", tint: Theme.violet, size: 34)
                     }
+                    Text("空间透视").font(.system(size: 21, weight: .bold)).fixedSize()
+                    Spacer(minLength: 4)
+                    Picker("", selection: Binding(
+                        get: { lens.showCategoryMap ? Mode.category : Mode.directory },
+                        set: { lens.showCategoryMap = ($0 == .category) }
+                    )) {
+                        ForEach(Mode.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: proxy.size.width < 720 ? 130 : 148)
+                    if lens.showCategoryMap {
+                        Button {
+                            store.measureSpaceMap()
+                        } label: {
+                            if proxy.size.width < 720 {
+                                Image(systemName: "arrow.clockwise")
+                            } else {
+                                Text(measuring ? "正在统计…" : "刷新")
+                            }
+                        }
+                        .help(measuring ? "正在统计…" : "刷新")
+                        .accessibilityLabel(measuring ? "正在统计…" : "刷新")
+                        .buttonStyle(ToolbarButtonStyle(tinted: true))
+                        .disabled(measuring)
+                        .opacity(measuring ? 0.5 : 1)
+                    }
+                    if !lens.collector.isEmpty { Divider().frame(height: 18) }
+                    SpaceLensControls(lens: lens)
                 }
                 .padding(.horizontal, 30)
-                .padding(.top, 22)
-                .padding(.bottom, 28)
+                .padding(.top, 20)
+                if !lens.showCategoryMap && (!lens.entries.isEmpty || lens.isLoading || lens.isRechecking) {
+                    LensDirectoryStatus(lens: lens).padding(.horizontal, 30)
+                }
+                if let message = lens.message, !lens.isStale || !lens.entries.isEmpty {
+                    HStack {
+                        Text(message).font(.callout).lineLimit(2)
+                        Spacer()
+                        Button("关闭", systemImage: "xmark") { lens.dismissMessage() }
+                            .buttonStyle(.plain).labelStyle(.iconOnly)
+                    }
+                    .padding(.horizontal, 30)
+                }
+                ScrollView {
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let cap = capacity, cap.total > 0 {
+                                let used = max(cap.total - cap.free, 0)
+                                let prefix = lens.showCategoryMap ? "内置启动盘 · " : ""
+                                Text("\(prefix)共 \(ByteFormat.string(cap.total))，已用 \(ByteFormat.string(used))，可用 \(ByteFormat.string(cap.free))")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.ink2)
+                                    .monospacedDigit()
+                            } else {
+                                Text("查看整台 Mac 与外接磁盘的真实空间去向，支持按分类色块或按目录逐层深入。")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.ink2)
+                            }
+                            if lens.showCategoryMap {
+                                SpaceMapPage(store: store, embedded: true, embeddedCompact: proxy.size.width < 920)
+                            } else {
+                                // Volume / Folder Picker (replaces bloated sidebar volume list)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        volumeChip(title: "个人文件夹", icon: "house.fill", url: store.policy.home)
+                                        volumeChip(title: "应用程序", icon: "app.badge.fill", url: URL(fileURLWithPath: "/Applications"))
+                                        ForEach(store.externalVolumes, id: \.self) { vol in
+                                            volumeChip(title: vol.lastPathComponent, icon: "externaldrive.fill", url: vol)
+                                        }
+                                        ForEach(store.savedFolders, id: \.self) { folder in
+                                            volumeChip(title: folder.lastPathComponent, icon: "folder.fill", url: folder)
+                                        }
+                                        Button {
+                                            chooseExploreFolder()
+                                        } label: {
+                                            Label("选择文件夹…", systemImage: "plus")
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(Theme.ink2)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill(0.05)))
+                                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                // Apple Storage–style capacity bar only for startup disk (prevents mixing startup & external disk data)
+                                if !isExternalVolume, let map = store.spaceMap {
+                                    storageSummaryBar(map)
+                                }
+
+                                // Direct Interactive Drill-Down Explorer (zero popups!)
+                                SpaceLensInlineView(store: lens)
+                            }
+                        }
+                        .padding(.horizontal, 30)
+                        .padding(.top, 4)
+                        .padding(.bottom, 28)
+                        .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 122), alignment: .top)
+                        .background {
+                            if !lens.showCategoryMap { LensBlankTarget(lens: lens).accessibilityHidden(true) }
+                        }
+                    }
+                }
+                .id(lens.showCategoryMap ? "categories" : lens.currentDirectory.path)
             }
-        }
         }
         .onAppear {
-            if lens.entries.isEmpty && !lens.isLoading {
-                lens.navigate(to: store.policy.home)
-            }
-            if store.spaceMap == nil && store.measuringSpaceMap == nil {
-                store.measureSpaceMap()
-            }
+            if store.displayVolumes.isEmpty { store.refreshDisplayVolumes() }
+            loadCurrentMode()
         }
+        .onChange(of: lens.showCategoryMap) { _, _ in loadCurrentMode() }
     }
 
     private func volumeChip(title: String, icon: String, url: URL) -> some View {
-        let canonical = CanonicalPath.url(url).path
-        let current = CanonicalPath.url(lens.currentDirectory).path
+        let canonical = url.path
+        let current = lens.currentDirectory.path
         let active = current == canonical || (canonical != store.policy.home.path && current.hasPrefix(canonical + "/"))
         return Button {
             lens.navigate(to: url)

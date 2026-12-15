@@ -80,16 +80,21 @@ enum FastSizeCalculator {
 
     /// Returns visible immediate children instantaneously (< 5 ms) for streaming Space Lens display.
     static func listImmediateChildren(of directory: URL) -> [ChildEntry] {
+        (try? readImmediateChildren(of: directory)) ?? []
+    }
+
+    /// A failed listing must never be cached as a successfully scanned empty folder.
+    static func readImmediateChildren(of directory: URL) throws -> [ChildEntry] {
         let canonical = CanonicalPath.url(directory)
         let fm = FileManager.default
-        guard let children = try? fm.contentsOfDirectory(
+        let children = try fm.contentsOfDirectory(
             at: canonical,
             includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: []
-        ) else {
-            return []
-        }
+        )
+        try Task.checkCancellation()
         return children.compactMap { child in
+            guard !Task.isCancelled else { return nil }
             guard let vals = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                   vals.isSymbolicLink != true else { return nil }
             let name = child.lastPathComponent
@@ -104,18 +109,28 @@ enum FastSizeCalculator {
     /// Streams measured sizes for each child entry via `AsyncStream` with bounded concurrency (max 6)
     /// so large directories never saturate disk I/O or flood the main actor.
     static func childrenSizeStream(of directory: URL, entries: [ChildEntry], maxConcurrent: Int = 6) -> AsyncStream<ChildEntry> {
+        childrenSizeStream(of: directory, entries: entries, maxConcurrent: maxConcurrent) { $0 }
+    }
+
+    /// Prepare row-specific metadata in the same bounded workers as size measurement.
+    static func childrenSizeStream<Output: Sendable>(
+        of directory: URL, entries: [ChildEntry], maxConcurrent: Int = 6,
+        transform: @escaping @Sendable (ChildEntry) -> Output
+    ) -> AsyncStream<Output> {
         AsyncStream { continuation in
             let task = Task.detached(priority: .utility) {
                 let limit = max(1, maxConcurrent)
                 var nextIndex = 0
-                await withTaskGroup(of: ChildEntry?.self) { group in
+                await withTaskGroup(of: Output?.self) { group in
                     func enqueueNext() {
                         guard nextIndex < entries.count else { return }
                         let item = entries[nextIndex]
                         nextIndex += 1
                         group.addTask {
                             if Task.isCancelled { return nil }
-                            return measuredChild(item)
+                            let measured = measuredChild(item)
+                            guard !Task.isCancelled else { return nil }
+                            return transform(measured)
                         }
                     }
                     for _ in 0..<min(limit, entries.count) {

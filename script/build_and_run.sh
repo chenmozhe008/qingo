@@ -6,7 +6,7 @@ APP_NAME="小清"
 EXECUTABLE_NAME="Qingo"
 BUNDLE_ID="io.github.chenmozhe008.qingo"
 MIN_SYSTEM_VERSION="14.0"
-APP_VERSION="1.26.13"
+APP_VERSION="1.26.19"
 # 默认生成开发版；正式包必须明确指定，并从版本标签对应的干净源码构建。
 DEV_BUILD=1
 if [[ "${QINGO_RELEASE_BUILD:-0}" == "1" ]]; then
@@ -29,7 +29,7 @@ APP_BINARY="$APP_MACOS/$EXECUTABLE_NAME"
 
 cd "$ROOT_DIR"
 # Release build: the debug build is several times slower and made long lists stutter while scrolling.
-swift build -c release
+swift build -c release -j 2
 BIN_DIR="$(swift build -c release --show-bin-path)"
 BUILD_BINARY="$BIN_DIR/$EXECUTABLE_NAME"
 MCP_BINARY="$BIN_DIR/qingo-mcp"
@@ -104,7 +104,11 @@ PLIST
 # so dist/小清.app and ~/Applications/小清.app share the exact same TCC identity and never fight over permissions.
 RELEASE_SIGN="$HOME/Coding/tools/mac-app-workflow/release-sign.sh"
 if [[ -x "$RELEASE_SIGN" ]]; then
-  "$RELEASE_SIGN" "$APP_BUNDLE" "$BUNDLE_ID" >/dev/null
+  if [[ -f "$APP_MACOS/qingo-mcp" ]]; then
+    "$RELEASE_SIGN" "$APP_BUNDLE" "$BUNDLE_ID" --nested "Contents/MacOS/qingo-mcp:qingo-mcp" >/dev/null
+  else
+    "$RELEASE_SIGN" "$APP_BUNDLE" "$BUNDLE_ID" >/dev/null
+  fi
 elif [[ "$CODESIGN_IDENTITY" != "-" ]]; then
   TEAM_OU="$(security find-certificate -c "$CODESIGN_IDENTITY" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed -n 's/.*OU=\([^,/]*\).*/\1/p' | head -n 1 || true)"
   if [[ -n "$TEAM_OU" ]]; then

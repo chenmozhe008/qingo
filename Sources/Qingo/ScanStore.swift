@@ -82,7 +82,12 @@ final class ScanStore: ObservableObject {
     @Published var isRestoring = false
     @Published var isPurging = false
     @Published var isQuittingBrowsers = false
-    @Published var destination: AppDestination = .overview
+    @Published var destination: AppDestination = .overview {
+        didSet {
+            // A transient SwiftUI unmount (e.g. a window layout change) is not navigation.
+            if oldValue == .spaceLens, destination != .spaceLens { spaceLens.leaveDirectoryPage() }
+        }
+    }
     @Published var returnDestination: AppDestination? = nil
     @Published var clutterTab: ClutterTab = .large
     @Published var chatAITab: ChatAITab = .chat
@@ -364,9 +369,7 @@ final class ScanStore: ObservableObject {
             if storageTools.cliProbes.isEmpty { storageTools.refreshCLIAdapters() }
         case .spaceLens:
             showSpaceMap()
-            if spaceLens.entries.isEmpty && !spaceLens.isLoading {
-                spaceLens.navigate(to: policy.home)
-            }
+            spaceLens.enterDirectoryPage()
         case .clutter:
             tool = nil
             showingSpaceMap = false
@@ -399,8 +402,8 @@ final class ScanStore: ObservableObject {
         }
     }
 
-    func volumeCapacity(for url: URL) -> (total: Int64, free: Int64)? {
-        let canonical = CanonicalPath.url(url).path
+    func volumeCapacity(for url: URL, cacheOnly: Bool = false) -> (total: Int64, free: Int64)? {
+        let canonical = cacheOnly ? url.path : CanonicalPath.url(url).path
         if let found = displayVolumes[canonical] {
             return (found.total, found.free)
         }
@@ -414,6 +417,7 @@ final class ScanStore: ObservableObject {
         if !canonical.hasPrefix("/Volumes/"), let homeVol = displayVolumes[policy.home.path] {
             return (homeVol.total, homeVol.free)
         }
+        guard !cacheOnly else { return nil }
         if let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
            let total = values.volumeTotalCapacity.map(Int64.init),
            let free = values.volumeAvailableCapacityForImportantUsage {
@@ -1131,6 +1135,10 @@ final class ScanStore: ObservableObject {
         showingGrowth = false
         showingSpaceMap = true
         selectedID = nil
+        if spaceLens.showCategoryMap { measureSpaceMapIfNeeded() }
+    }
+
+    func measureSpaceMapIfNeeded() {
         if spaceMap.map({ $0.trashOccupancy == nil || Date().timeIntervalSince($0.measuredAt) > 86_400 }) ?? true { measureSpaceMap() }
     }
 

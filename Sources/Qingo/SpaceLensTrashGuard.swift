@@ -23,9 +23,10 @@ struct SpaceLensIdentity: Equatable, Sendable {
               access(target.path, isDirectory ? R_OK | X_OK : R_OK) == 0,
               access(parent.path, W_OK | X_OK) == 0 else { return nil }
         // Use a fresh URL, not resource values cached by directory enumeration.
-        let keys: Set<URLResourceKey> = [.volumeUUIDStringKey, .volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeURLKey]
+        let keys: Set<URLResourceKey> = [.volumeUUIDStringKey, .volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeURLKey, .isUbiquitousItemKey, .isAliasFileKey]
         guard let values = try? target.resourceValues(forKeys: keys),
               values.volumeIsLocal == true, values.volumeIsReadOnly == false,
+              values.isUbiquitousItem != true, values.isAliasFile != true,
               let mount = values.volume, mount.path != target.path,
               let uuid = values.volumeUUIDString, !uuid.isEmpty else { return nil }
         return Self(path: target.path, volumeUUID: uuid, device: file.st_dev,
@@ -41,11 +42,51 @@ enum SpaceLensTrashGuard {
               let id = entry.trashIdentity, id.path == entry.url.path,
               id.isDirectory == entry.isDirectory else { return false }
         // Whole components only: ignoring /clips does not exclude /clips-old or a sibling.
-        let path = id.path.lowercased()
+        let path = comparisonPath(id.path)
         return !ignored.contains { raw in
             guard raw.hasPrefix("/") else { return true }
-            let item = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path.lowercased()
-            return item == "/" || path == item || path.hasPrefix(item + "/") || item.hasPrefix(path + "/")
+            let url = URL(fileURLWithPath: raw, isDirectory: false)
+            // Compare both the saved location and its target. A missing ignored file retains
+            // its saved exclusion; an existing renamed alias cannot weaken the protection.
+            let locations = [comparisonPath(url.standardizedFileURL.path),
+                             comparisonPath(CanonicalPath.url(url).path)]
+            return locations.contains { item in
+                item == "/" || path == item || path.hasPrefix(item + "/") || item.hasPrefix(path + "/")
+            }
+        }
+    }
+
+    fileprivate static func comparisonPath(_ raw: String) -> String {
+        let path = raw.lowercased()
+        // Foundation and realpath can disagree about these standard macOS aliases.
+        for alias in ["/var", "/tmp", "/etc"] where path == alias || path.hasPrefix(alias + "/") {
+            return "/private" + path
+        }
+        return path
+    }
+}
+
+/// Space Lens only. Match complete paths, not display names anywhere on the disk.
+/// Keep both the configured location and its actual destination if a home shortcut is redirected.
+struct LensSyncScope: Sendable {
+    private let roots: Set<String>
+
+    init(home: URL) {
+        var result = Set<String>()
+        for name in ["Library/CloudStorage", "Library/Mobile Documents", "同步空间",
+                     "Dropbox", "OneDrive", "Google Drive", "iCloud Drive"] {
+            let known = home.appending(path: name, directoryHint: .isDirectory)
+            result.insert(SpaceLensTrashGuard.comparisonPath(known.path))
+            let real = CanonicalPath.url(known)
+            result.insert(SpaceLensTrashGuard.comparisonPath(real.path))
+        }
+        roots = result
+    }
+
+    func protects(_ url: URL) -> Bool {
+        let path = SpaceLensTrashGuard.comparisonPath(url.standardizedFileURL.path)
+        return roots.contains { root in
+            root == "/" || path == root || path.hasPrefix(root + "/") || root.hasPrefix(path + "/")
         }
     }
 }
