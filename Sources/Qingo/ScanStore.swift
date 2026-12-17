@@ -188,6 +188,12 @@ final class ScanStore: ObservableObject {
             SpaceAlert.sync(userInitiated: spaceAlertEnabled)
         }
     }
+    @Published var lowSpaceAutoCleanEnabled = SpaceAlert.autoCleanEnabled {
+        didSet {
+            SpaceAlert.autoCleanEnabled = lowSpaceAutoCleanEnabled
+            SpaceAlert.sync(userInitiated: false)
+        }
+    }
     @Published var mcpAutoCleanEnabled = UserDefaults.standard.bool(forKey: "mcpAutoCleanEnabled") {
         didSet { UserDefaults.standard.set(mcpAutoCleanEnabled, forKey: "mcpAutoCleanEnabled") }
     }

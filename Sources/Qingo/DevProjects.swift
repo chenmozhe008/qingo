@@ -30,6 +30,9 @@ struct DevScanner: Sendable {
     let policy: SafetyPolicy
     /// Projects whose output adds up to less than this are not worth a card.
     static let minProjectBytes: Int64 = 5_000_000
+    /// Project-level `tmp` / `.tmp` folders smaller than this are ignored to avoid noise.
+    static let minProjectTmpBytes: Int64 = 100_000_000
+    static let projectTmpFolderNames: Set<String> = ["tmp", ".tmp"]
     static let markers = ["package.json", "Cargo.toml", "Package.swift", "pyproject.toml", "requirements.txt", "setup.py",
                           "go.mod", "build.gradle", "build.gradle.kts", "Podfile", "pubspec.yaml", ".git"]
     /// How deep to look for projects outside any project; deeper folders are rarely code roots.
@@ -86,7 +89,7 @@ struct DevScanner: Sendable {
             let names = Set(children.map(\.lastPathComponent))
             if Self.markers.contains(where: names.contains) { owner = url }
         }
-        if let owner, url != owner, let item = try artifact(url, identity: FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)),
+        if let owner, url != owner, let item = try artifact(url, owner: owner, identity: FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)),
                                                         modified: modified, state: &state) {
             state.artifacts[owner, default: []].append(item)
             onFound(owner, item)
@@ -97,13 +100,25 @@ struct DevScanner: Sendable {
         }
     }
 
-    /// A regenerable build cache, measured; nil for anything else. node_modules and virtual environments are
-    /// skipped whole (not descended into either), so nothing inside them is listed.
-    private func artifact(_ url: URL, identity: FileIdentity, modified: Date, state: inout WalkState) throws -> ScanItem? {
+    /// A regenerable build cache, or a large project-root `tmp` folder surfaced for manual review.
+    /// node_modules and virtual environments are skipped whole (not descended into either).
+    private func artifact(_ url: URL, owner: URL, identity: FileIdentity, modified: Date, state: inout WalkState) throws -> ScanItem? {
         let movable = access(url.path, W_OK) == 0 && access(url.deletingLastPathComponent().path, W_OK) == 0
-        guard movable, let note = policy.cacheDescription(for: url, isDirectory: true) else { return nil }
-        return ScanItem(id: url, url: url, kind: .cache, risk: policy.risk(for: url, kind: .cache), bytes: try measure(url, state: &state),
-                        note: note, canTrash: true, identity: identity, modified: modified)
+        guard movable else { return nil }
+        if let note = policy.cacheDescription(for: url, isDirectory: true) {
+            return ScanItem(id: url, url: url, kind: .cache, risk: policy.risk(for: url, kind: .cache), bytes: try measure(url, state: &state),
+                            note: note, canTrash: true, identity: identity, modified: modified)
+        }
+        // Surface large project-root `tmp` / `.tmp` directories as review-only items (never pre-selected).
+        if url.deletingLastPathComponent() == owner,
+           Self.projectTmpFolderNames.contains(url.lastPathComponent.lowercased()) {
+            let bytes = try measure(url, state: &state)
+            guard bytes >= Self.minProjectTmpBytes else { return nil }
+            let note = "项目临时文件夹（常由 AI 工具、测试或临时导出生成，通常不是源代码）。移到废纸篓可随时恢复，建议先点开确认里面没有还要用的文件。"
+            return ScanItem(id: url, url: url, kind: .review, risk: .b, bytes: bytes,
+                            note: note, canTrash: true, identity: identity, modified: modified)
+        }
+        return nil
     }
 
     private func measure(_ url: URL, state: inout WalkState) throws -> Int64 {
@@ -167,17 +182,21 @@ final class DevStore: ObservableObject {
     // MARK: Derived
 
     var allArtifacts: [ScanItem] { result?.projects.flatMap(\.artifacts) ?? [] }
+    /// Pure regenerable build caches eligible for default selection and one-click idle cleanup.
+    var autoSelectableArtifacts: [ScanItem] { allArtifacts.filter { $0.kind == .cache } }
 
     func idleProjects(olderThanDays days: Int = 14) -> [DevProject] {
-        (result?.projects ?? []).filter { $0.isIdle(olderThanDays: days) }
+        (result?.projects ?? []).filter { $0.isIdle(olderThanDays: days) && $0.artifacts.contains { $0.kind == .cache } }
     }
 
     var idleArtifactsBytes: Int64 {
-        idleProjects().reduce(0) { $0 + $1.bytes }
+        idleProjects().reduce(0) { sum, project in
+            sum + project.artifacts.filter { $0.kind == .cache }.reduce(0) { $0 + $1.bytes }
+        }
     }
 
     func purgeIdleArtifacts(olderThanDays days: Int = 14, onComplete: @escaping @MainActor () -> Void = {}) {
-        let targets = idleProjects(olderThanDays: days).flatMap(\.artifacts)
+        let targets = idleProjects(olderThanDays: days).flatMap { $0.artifacts.filter { $0.kind == .cache } }
         guard !targets.isEmpty, !isCleaning else { return }
         isCleaning = true
         report = nil
@@ -217,10 +236,10 @@ final class DevStore: ObservableObject {
         if ids.isSubset(of: selected) { selected.subtract(ids) } else { selected.formUnion(ids) }
     }
 
-    /// Everything listed is regenerable build output, so all of it starts picked.
+    /// Pre-select only pure regenerable build output; review items like project `tmp/` stay unchecked until chosen by the user.
     func selectAll() {
         guard !isCleaning else { return }
-        selected = Set(allArtifacts.map(\.id))
+        selected = Set(autoSelectableArtifacts.map(\.id))
     }
 
     func clearSelection() { selected.removeAll() }
@@ -244,7 +263,7 @@ final class DevStore: ObservableObject {
 
     var canDiscoverAutomatically: Bool {
         !isScanning && !isCleaning && !showConfirm && report == nil && undoable.isEmpty
-            && selected == Set(allArtifacts.map(\.id))
+            && selected == Set(autoSelectableArtifacts.map(\.id))
     }
 
     /// Refresh only when no scan result exists yet (never auto-rescan after Deep Check or an earlier scan).

@@ -12,9 +12,13 @@ enum SpaceAlert {
 
     private enum Keys {
         static let enabled = "spaceAlertEnabled"
+        static let autoCleanEnabled = "spaceAlertAutoCleanEnabled"
         /// Free bytes and time of the last warning; absent while space is fine.
         static let lastFree = "spaceAlertLastFree"
         static let lastDate = "spaceAlertLastDate"
+        /// Free bytes and time of the last background low-space auto-clean.
+        static let lastAutoCleanFree = "spaceAlertLastAutoCleanFree"
+        static let lastAutoCleanDate = "spaceAlertLastAutoCleanDate"
     }
 
     /// Notification Center throws outside an app bundle (unit tests, a bare `swift run`).
@@ -25,6 +29,11 @@ enum SpaceAlert {
         set { UserDefaults.standard.set(newValue, forKey: Keys.enabled) }
     }
 
+    static var autoCleanEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: Keys.autoCleanEnabled) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.autoCleanEnabled) }
+    }
+
     /// Warn when space first runs low; again after a day, or once another 5 GB is gone.
     static func shouldWarn(free: Int64, threshold: Int64, lastFree: Int64?, lastDate: Date?, now: Date) -> Bool {
         guard free < threshold else { return false }
@@ -32,14 +41,22 @@ enum SpaceAlert {
         return now.timeIntervalSince(lastDate) >= 86_400 || free <= lastFree - 5 * gigabyte
     }
 
+    /// Trigger background L1 safe auto-clean when free space drops below threshold (10 GB),
+    /// with a 6-hour cooldown unless another 3 GB is lost in the meantime.
+    static func shouldAutoClean(free: Int64, threshold: Int64, lastAutoCleanFree: Int64?, lastAutoCleanDate: Date?, now: Date) -> Bool {
+        guard free < threshold else { return false }
+        guard let lastAutoCleanFree, let lastAutoCleanDate else { return true }
+        return now.timeIntervalSince(lastAutoCleanDate) >= 21_600 || free <= lastAutoCleanFree - 3 * gigabyte
+    }
+
     // MARK: Background check (no UI)
 
     static func runCheck() {
-        guard inAppBundle, isEnabled,
+        guard inAppBundle, isEnabled || autoCleanEnabled,
               let values = try? AppHome.url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
               let measured = values.volumeAvailableCapacityForImportantUsage else { return }
         // `QINGO_PRETEND_FREE=<bytes>` checks the notification without filling the disk.
-        let free = ProcessInfo.processInfo.environment["QINGO_PRETEND_FREE"].flatMap { Int64($0) } ?? measured
+        var free = ProcessInfo.processInfo.environment["QINGO_PRETEND_FREE"].flatMap { Int64($0) } ?? measured
         let pretending = ProcessInfo.processInfo.environment["QINGO_PRETEND_FREE"] != nil
         let history = SpaceHistory.load()
         if !pretending { SpaceHistory.record(measured) }
@@ -49,16 +66,71 @@ enum SpaceAlert {
         if free >= threshold + gigabyte {
             defaults.removeObject(forKey: Keys.lastFree)
             defaults.removeObject(forKey: Keys.lastDate)
+            defaults.removeObject(forKey: Keys.lastAutoCleanFree)
+            defaults.removeObject(forKey: Keys.lastAutoCleanDate)
             return
         }
+
+        // Low space (< 10 GB): run universal L1 safe auto-clean first if enabled and outside cooldown.
+        var autoCleanedBytes: Int64 = 0
+        if autoCleanEnabled, !pretending {
+            let lastCleanFree = (defaults.object(forKey: Keys.lastAutoCleanFree) as? NSNumber)?.int64Value
+            let lastCleanDate = defaults.object(forKey: Keys.lastAutoCleanDate) as? Date
+            if shouldAutoClean(free: free, threshold: threshold, lastAutoCleanFree: lastCleanFree, lastAutoCleanDate: lastCleanDate, now: Date()) {
+                let savedIgnored = defaults.object(forKey: "ignoredPaths")
+                if savedIgnored == nil || savedIgnored is [String] {
+                    let excluded = (savedIgnored as? [String] ?? []).map { URL(fileURLWithPath: $0) }
+                    let report = AutoCleanCLI.execute(
+                        home: AppHome.url,
+                        mode: .deep,
+                        dryRun: false,
+                        recordLog: true,
+                        excluded: excluded,
+                        logTitle: "低空间自动清理"
+                    )
+                    autoCleanedBytes = max(report.freedBytes, report.removedBytes)
+                    let afterFree = report.freeAfterBytes > 0 ? report.freeAfterBytes : free
+                    defaults.set(afterFree, forKey: Keys.lastAutoCleanFree)
+                    defaults.set(Date(), forKey: Keys.lastAutoCleanDate)
+                    free = afterFree
+
+                    if free >= threshold {
+                        defaults.removeObject(forKey: Keys.lastFree)
+                        defaults.removeObject(forKey: Keys.lastDate)
+                        if isEnabled, autoCleanedBytes >= 50 * 1_048_576 {
+                            let freedText = ByteCountFormatter.string(fromByteCount: autoCleanedBytes, countStyle: .file)
+                            let freeText = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+                            postNotification(
+                                title: "已自动清理安全缓存",
+                                body: "可用空间曾低于 10 GB，小清已自动释放 \(freedText)，当前可用 \(freeText)。",
+                                pretending: false
+                            )
+                        }
+                        return
+                    }
+                }
+            }
+        }
+
+        guard isEnabled else { return }
         let lastFree = (defaults.object(forKey: Keys.lastFree) as? NSNumber)?.int64Value
         let lastDate = defaults.object(forKey: Keys.lastDate) as? Date
         guard shouldWarn(free: free, threshold: threshold, lastFree: lastFree, lastDate: lastDate, now: Date()) else { return }
 
-        let content = UNMutableNotificationContent()
-        content.title = "剩余空间较少"
         let swapUsed = RuntimeSpaceDiagnostics.readSwapUsage().used
-        content.body = body(free: free, history: history, now: Date(), swapBytes: swapUsed)
+        postNotification(
+            title: "剩余空间较少",
+            body: body(free: free, history: history, now: Date(), swapBytes: swapUsed, autoCleanedBytes: autoCleanedBytes),
+            pretending: pretending
+        )
+        defaults.set(free, forKey: Keys.lastFree)
+        defaults.set(Date(), forKey: Keys.lastDate)
+    }
+
+    private static func postNotification(title: String, body: String, pretending: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
         content.sound = .default
         let posted = DispatchSemaphore(value: 0)
         // A fixed id replaces the previous warning instead of piling them up in Notification Center.
@@ -74,12 +146,10 @@ enum SpaceAlert {
             }
             _ = posted.wait(timeout: .now() + 10)
         }
-        defaults.set(free, forKey: Keys.lastFree)
-        defaults.set(Date(), forKey: Keys.lastDate)
     }
 
     /// "可用 8.2 GB，3 天内减少 23.1 GB。…" when the history shows a drop worth naming.
-    static func body(free: Int64, history: [SpaceHistory.Sample], now: Date, swapBytes: Int64 = 0) -> String {
+    static func body(free: Int64, history: [SpaceHistory.Sample], now: Date, swapBytes: Int64 = 0, autoCleanedBytes: Int64 = 0) -> String {
         let freeText = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
         let swapHint: String
         if swapBytes >= RuntimeSpaceDiagnostics.swapFourGB {
@@ -87,6 +157,12 @@ enum SpaceAlert {
             swapHint = "其中虚拟内存占用 \(swapText)，重启 Mac 可立即释放。"
         } else {
             swapHint = ""
+        }
+        if autoCleanedBytes >= 50 * 1_048_576 {
+            let freedText = ByteCountFormatter.string(fromByteCount: autoCleanedBytes, countStyle: .file)
+            return swapHint.isEmpty
+                ? "已先自动清理 \(freedText)，当前仍仅剩 \(freeText)。点按以扫描并查看原因。"
+                : "已先自动清理 \(freedText)，当前仍仅剩 \(freeText)。\(swapHint)"
         }
         // The oldest sample of the last three days, if it is at least half a day old.
         if let start = history.first(where: { now.timeIntervalSince($0.date) <= 3 * 86_400 }),
@@ -155,11 +231,12 @@ enum SpaceAlert {
         if AppHome.isDemo || !inAppBundle { return }
         // 旧版用 SMAppService 注册的任务要求 App 有 Apple 开发者身份，发布包没有，一启动就被系统杀掉（Launch Constraint Violation）
         if agent.status != .notRegistered { try? agent.unregister() }
-        guard isEnabled else {
+        guard isEnabled || autoCleanEnabled else {
             removeLaunchAgent()
             return
         }
         installLaunchAgent()
+        guard isEnabled else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard !granted, userInitiated else { return }
             Task { @MainActor in

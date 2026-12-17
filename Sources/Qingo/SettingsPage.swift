@@ -115,6 +115,25 @@ struct SettingsPage: View {
 
                     rowDivider
 
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("低空间自动清理安全缓存")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.ink)
+                            Text("可用空间低于 10 GB 时后台自动清理安全缓存并记录日志，不触碰个人文件与聊天记录。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.ink3)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: $store.lowSpaceAutoCleanEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                    rowDivider
+
                     settingsRow("完全磁盘访问") {
                         if store.hasFullDiskAccess {
                             Label("已开启", systemImage: "checkmark.circle.fill")

@@ -62,6 +62,11 @@ enum AutoCleanCLI {
         ("Codex 界面缓存", "Library/Application Support/Codex/Cache"),
         ("Codex 代码缓存", "Library/Application Support/Codex/Code Cache"),
         ("Codex GPU 缓存", "Library/Application Support/Codex/GPUCache"),
+        ("GoogleUpdater 插件缓存", "Library/Application Support/Google/GoogleUpdater/crx_cache"),
+        ("剪映系统缓存", "Library/Caches/com.lemon.lvpro"),
+        ("CapCut 系统缓存", "Library/Caches/com.lemon.lvoverseas"),
+        ("微信临时缓存", "Library/Caches/com.tencent.xinWeChat"),
+        ("飞书临时缓存", "Library/Caches/LarkShell"),
         ("Discord 缓存", "Library/Application Support/discord/Cache"),
         ("Discord 代码缓存", "Library/Application Support/discord/Code Cache"),
         ("Slack 缓存", "Library/Application Support/Slack/Cache"),
@@ -73,6 +78,17 @@ enum AutoCleanCLI {
         ("Adobe 媒体缓存文件", "Library/Application Support/Adobe/Common/Media Cache Files"),
         ("Adobe 媒体缓存索引", "Library/Application Support/Adobe/Common/Media Cache"),
         ("Adobe 音频波形缓存", "Library/Application Support/Adobe/Common/Peak Files"),
+        ("剪映预览缓存", "Movies/JianyingPro/User Data/Cache"),
+        ("剪映内核缓存", "Movies/JianyingPro/User Data/CEF/Cache"),
+        ("剪映着色器缓存", "Movies/JianyingPro/User Data/CEF/GrShaderCache"),
+        ("CapCut 预览缓存", "Movies/CapCut/User Data/Cache"),
+        ("达芬奇系统缓存", "Library/Caches/Blackmagic Design"),
+        ("Xcode 模拟器下载缓存", "Library/Developer/CoreSimulator/Caches"),
+        ("SwiftPM 依赖缓存", "Library/Caches/org.swift.swiftpm"),
+        ("CocoaPods 包缓存", "Library/Caches/CocoaPods"),
+        ("Yarn 包缓存", "Library/Caches/Yarn"),
+        ("Bun 包缓存", ".bun/install/cache"),
+        ("Gradle 构建缓存", ".gradle/caches"),
         ("pip 下载缓存", "Library/Caches/pip/http-v2"),
         ("pip 下载缓存", ".cache/pip/http-v2"),
         ("npm 包缓存", ".npm/_cacache/content-v2")
@@ -156,6 +172,7 @@ enum AutoCleanCLI {
         dryRun: Bool = true,
         recordLog: Bool = false,
         excluded: [URL] = [],
+        logTitle: String? = nil,
         stillAuthorized: () -> Bool = { true }
     ) -> Report {
         let root = CanonicalPath.url(home)
@@ -227,15 +244,111 @@ enum AutoCleanCLI {
             record(interruption == nil ? "cleaned" : (removed > 0 ? "partial" : "skipped"), removed, interruption)
             if revoked { break }
         }
+
+        // Generic desktop app stale update packages (`~/Library/Application Support/<App>/updates/packages`)
+        let appSupportRoot = root.appending(path: "Library/Application Support")
+        if let device, before != nil, CanonicalPath.isDirect(appSupportRoot),
+           let appDirs = try? FileManager.default.contentsOfDirectory(
+               at: appSupportRoot,
+               includingPropertiesForKeys: nil,
+               options: [.skipsHiddenFiles]
+           ) {
+            let now = Date()
+            for appDir in appDirs {
+                guard CanonicalPath.isDirect(appDir), !policy.isProtected(appDir) else { continue }
+                let packagesDir = appDir.appending(path: "updates/packages")
+                var st = stat()
+                guard lstat(packagesDir.path, &st) == 0,
+                      (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
+                      CanonicalPath.isDirect(packagesDir),
+                      !policy.isProtected(packagesDir),
+                      !policy.hasProtectedDescendant(packagesDir) else { continue }
+                guard dryRun || stillAuthorized() else { break }
+                guard Date().timeIntervalSince(start) < 120,
+                      VolumeSpaceReading.read(at: root)?.uuid == before?.uuid else { continue }
+                guard let stale = staleUpdatePackages(in: packagesDir, device: device, now: now) else { continue }
+                let candidateBytes = stale.reduce(Int64(0)) { $0 + $1.bytes }
+                guard candidateBytes >= 1_048_576 else { continue }
+                let name = "\(appDir.lastPathComponent) 历史更新包"
+                do { try TrashService.ensureUnused(packagesDir) } catch {
+                    items.append(CleanedItem(name: name, path: packagesDir.path, kind: "cache", bytes: 0, status: "skipped", note: "更新包正在使用或无法确认占用状态"))
+                    continue
+                }
+                if dryRun {
+                    items.append(CleanedItem(name: name, path: packagesDir.path, kind: "cache", bytes: candidateBytes, status: "dry_run", note: "可安全清理的历史软件更新安装包"))
+                    continue
+                }
+                guard let current = staleUpdatePackages(in: packagesDir, device: device, now: now),
+                      current == stale,
+                      VolumeSpaceReading.read(at: root)?.uuid == before?.uuid else {
+                    items.append(CleanedItem(name: name, path: packagesDir.path, kind: "cache", bytes: 0, status: "skipped", note: "检查期间更新包或磁盘已变化"))
+                    continue
+                }
+                var removed: Int64 = 0
+                var interruption: String?
+                var revoked = false
+                for file in stale {
+                    guard stillAuthorized() else {
+                        revoked = true
+                        interruption = "清理授权已失效，后续操作已停止"
+                        break
+                    }
+                    guard Date().timeIntervalSince(start) < 120, CanonicalPath.isDirect(file.url),
+                          FileStamp(file.url, device: device) == file else {
+                        interruption = "更新包已变化或检查超时"
+                        break
+                    }
+                    guard unlink(file.url.path) == 0 else {
+                        interruption = "无法移除，已保留剩余文件"
+                        break
+                    }
+                    removed += file.bytes
+                }
+                if removed > 0 { moved.append((packagesDir, removed)) }
+                items.append(CleanedItem(name: name, path: packagesDir.path, kind: "cache", bytes: removed,
+                                         status: interruption == nil ? "cleaned" : (removed > 0 ? "partial" : "skipped"),
+                                         note: interruption))
+                if revoked { break }
+            }
+        }
+
         let trash = root.appending(path: ".Trash")
         let summary = report(mode: mode, dryRun: dryRun, before: before, after: VolumeSpaceReading.read(at: root),
                              trashBytes: CanonicalPath.isDirect(trash) ? directorySize(at: trash) : 0, items: items)
         if recordLog && !dryRun && !moved.isEmpty {
-            CleanupLog.record("AI \(mode.label)", moved: moved,
+            CleanupLog.record(logTitle ?? "AI \(mode.label)", moved: moved,
                               failedCount: items.filter { ["failed", "partial"].contains($0.status) }.count,
                               disposition: .purged, summaryCount: moved.count, summaryBytes: summary.removedBytes)
         }
         return summary
+    }
+
+    private static let updatePackageExtensions: Set<String> = ["zip", "dmg", "pkg", "tar", "gz", "tgz", "xz", "7z"]
+
+    /// Returns `nil` if the folder contains in-progress downloads or lock files so active updates are never disturbed.
+    private static func staleUpdatePackages(in dir: URL, device: UInt64, now: Date) -> [FileStamp]? {
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        ) else { return nil }
+        let cutoff = now.addingTimeInterval(-86_400)
+        var candidates: [(stamp: FileStamp, modified: Date)] = []
+        for child in children {
+            let ext = child.pathExtension.lowercased()
+            let base = String(child.lastPathComponent.lowercased().drop(while: { $0 == "." }))
+            if incompletePayloads.contains(ext) || incompletePayloads.contains(base) {
+                return nil
+            }
+            guard updatePackageExtensions.contains(ext),
+                  let stamp = FileStamp(child, device: device) else { continue }
+            let mod = (try? child.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            candidates.append((stamp, mod))
+        }
+        let sorted = candidates.sorted { $0.modified > $1.modified }
+        return sorted.enumerated().compactMap { idx, entry in
+            (idx == 0 && entry.modified >= cutoff) ? nil : entry.stamp
+        }
     }
 
     private struct FileStamp: Equatable {

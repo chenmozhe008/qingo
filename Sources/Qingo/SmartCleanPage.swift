@@ -1109,7 +1109,8 @@ struct SmartCleanHomeView: View {
            snap.purgeableBytes >= 500_000_000 || Self.showsSwapDetails(snap.swapUsedBytes) {
             HStack(spacing: 12) {
                 if snap.purgeableBytes >= 500_000_000 {
-                    Text("系统可清除 \(ByteFormat.string(snap.purgeableBytes))")
+                    Text("含 macOS 自动回收空间 \(ByteFormat.string(snap.purgeableBytes))（无需手动清理）")
+                        .help("这部分空间已计入左侧「现在可用」中，磁盘空间紧张时 macOS 会自动回收，无需手动处理。")
                 }
                 if Self.showsSwapDetails(snap.swapUsedBytes) {
                     Button("交换空间详情") { showSwapDetails.toggle() }

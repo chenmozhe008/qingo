@@ -25,6 +25,22 @@ struct SpaceAlertTests {
         #expect(SpaceAlert.shouldWarn(free: 8 * gb, threshold: 10 * gb, lastFree: 8 * gb, lastDate: dayAgo, now: now))
         #expect(SpaceAlert.shouldWarn(free: 3 * gb, threshold: 10 * gb, lastFree: 8 * gb, lastDate: hourAgo, now: now))
     }
+
+    @Test func autoCleansOnlyBelowThresholdWithCooldownAndDropOverride() {
+        let twoHoursAgo = now.addingTimeInterval(-2 * 3600)
+        let sevenHoursAgo = now.addingTimeInterval(-7 * 3600)
+        #expect(!SpaceAlert.shouldAutoClean(free: 12 * gb, threshold: 10 * gb, lastAutoCleanFree: nil, lastAutoCleanDate: nil, now: now))
+        #expect(SpaceAlert.shouldAutoClean(free: 8 * gb, threshold: 10 * gb, lastAutoCleanFree: nil, lastAutoCleanDate: nil, now: now))
+        #expect(!SpaceAlert.shouldAutoClean(free: 7 * gb, threshold: 10 * gb, lastAutoCleanFree: 8 * gb, lastAutoCleanDate: twoHoursAgo, now: now))
+        #expect(SpaceAlert.shouldAutoClean(free: 8 * gb, threshold: 10 * gb, lastAutoCleanFree: 8 * gb, lastAutoCleanDate: sevenHoursAgo, now: now))
+        #expect(SpaceAlert.shouldAutoClean(free: 5 * gb, threshold: 10 * gb, lastAutoCleanFree: 8 * gb, lastAutoCleanDate: twoHoursAgo, now: now))
+    }
+
+    @Test func notificationMentionsAutoCleanedBytesWhenStillLow() {
+        let msg = SpaceAlert.body(free: 6 * gb, history: [], now: now, autoCleanedBytes: 2 * gb)
+        #expect(msg.contains("已先自动清理"))
+        #expect(msg.contains("当前仍仅剩"))
+    }
 }
 
 /// What the space-change report says grew, and which earlier scan it compares against.

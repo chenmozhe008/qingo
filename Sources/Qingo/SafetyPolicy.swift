@@ -353,6 +353,9 @@ struct SafetyPolicy: Sendable {
             }
             if isVirtualEnvironment(url) { return "删除后需重新创建虚拟环境并安装依赖，依赖它的定时任务会停止。" }
             if modelName(url) != nil { return "删除后，使用该模型需重新下载。" }
+            if DevScanner.projectTmpFolderNames.contains(url.lastPathComponent.lowercased()) {
+                return "项目临时文件夹通常存放测试、日志或 AI 运行中间产物，移到废纸篓后仍可恢复；若你曾手动往里放过重要文件，请先打开检查。"
+            }
             return nil
         case .largeFile:
             // The user's own files; anything inside ~/Library belongs to an app.
