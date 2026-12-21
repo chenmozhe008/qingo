@@ -52,7 +52,10 @@ final class ScanStore: ObservableObject {
     func ignore(_ items: [ScanItem]) {
         guard !isCleaning, !items.isEmpty else { return }
         ignoredPaths.formUnion(items.map(\.url.path))
-        for item in items { selectedCleanupIDs.remove(item.id) }
+        for item in items {
+            selectedCleanupIDs.remove(item.id)
+            failureReasons.removeValue(forKey: item.id)
+        }
         saveIgnored()
     }
 
@@ -92,6 +95,7 @@ final class ScanStore: ObservableObject {
     @Published var clutterTab: ClutterTab = .large
     @Published var chatAITab: ChatAITab = .chat
     @Published var devMaintenanceTab: DevMaintenanceTab = .ai
+    @Published var devMaintenanceFocusUpdaterOnly = false
     @Published var appsSystemTab: AppsSystemTab = .apps
     @Published var largeFileScope: LargeFileScope = .all
     @Published var showingSmartCleanDetail = false
@@ -332,6 +336,7 @@ final class ScanStore: ObservableObject {
     func navigate(to dest: AppDestination, returnTo: AppDestination? = nil) {
         guard !isScanning, !isCleaning else { return }
         returnDestination = (returnTo != nil && returnTo != dest) ? returnTo : nil
+        if dest != .devMaintenance { devMaintenanceFocusUpdaterOnly = false }
         destination = dest
         showingHistory = false
         showingSettings = false
@@ -623,10 +628,25 @@ final class ScanStore: ObservableObject {
     }
 
     /// Regenerable caches available for "全选" and the one-click total.
+    /// Items that failed during the last cleanup are excluded until retried or rescanned so the user never hits a retry loop.
     var eligibleItems: [ScanItem] {
-        let blocked = Set(deferredOrphanFailures.map { $0.id.path })
+        let blocked = Set(deferredOrphanFailures.map { $0.id.path }).union(failureReasons.keys.map(\.path))
         return shownItems.filter { $0.kind == .cache && $0.canTrash && deferredBrowsers[$0.id] == nil
             && !blocked.contains($0.url.path) }
+    }
+
+    /// Cache items that failed in the last cleanup and remain on disk with their re-measured size.
+    var failedCacheItems: [ScanItem] {
+        shownItems
+            .filter { $0.kind == .cache && $0.canTrash && failureReasons[$0.id] != nil }
+            .sorted { $0.cleanupBytes > $1.cleanupBytes }
+    }
+
+    func retryFailedCacheItem(_ item: ScanItem) {
+        guard !isCleaning, item.kind == .cache, item.canTrash else { return }
+        failureReasons.removeValue(forKey: item.id)
+        selectedCleanupIDs.insert(item.id)
+        reviewCleanup(only: [item.id])
     }
 
     func isDecidable(_ item: ScanItem) -> Bool { decisionNotes[item.id] != nil }
@@ -937,6 +957,10 @@ final class ScanStore: ObservableObject {
                 }
             }
 
+            let remeasured = TrashService.remeasureRemaining(
+                for: purgeOutcome.maybePartialFailureIDs.union(moveOutcome.maybePartialFailureIDs),
+                among: directItems + reversibleItems
+            )
             await MainActor.run {
                 guard let self else { return }
                 self.isCleaning = false
@@ -949,12 +973,15 @@ final class ScanStore: ObservableObject {
                 }
 
                 let removedIDs = Set(purgeOutcome.purgedIDs + purgeOutcome.gone + moveOutcome.moved.map(\.item.id) + moveOutcome.gone)
+                    .union(remeasured.gone)
+                let allFailures = (purgeOutcome.failures + moveOutcome.failures + orphanFailures)
+                    .filter { !remeasured.gone.contains($0.id) }
                 self.selectedCleanupIDs.subtract(removedIDs)
-                if !removedIDs.isEmpty {
-                    self.updateResult(removing: removedIDs, adding: [])
+                self.selectedCleanupIDs.subtract(allFailures.map(\.id))
+                if !removedIDs.isEmpty || !remeasured.updated.isEmpty {
+                    self.updateResult(removing: removedIDs, adding: [], updating: remeasured.updated)
                 }
 
-                let allFailures = purgeOutcome.failures + moveOutcome.failures + orphanFailures
                 self.failureReasons = Dictionary(allFailures.map { ($0.id, $0.reason) }, uniquingKeysWith: { first, _ in first })
                 self.undoable = moveOutcome.moved
 
@@ -975,7 +1002,7 @@ final class ScanStore: ObservableObject {
                 self.refreshDisplayVolumes()
                 let totalPurged = purgeOutcome.purgedCount
                 let totalMoved = moveOutcome.moved.count + orphanMovedEntries.count
-                let totalGone = purgeOutcome.gone.count + moveOutcome.gone.count + orphanGonePaths.count
+                let totalGone = purgeOutcome.gone.count + moveOutcome.gone.count + orphanGonePaths.count + remeasured.gone.count
                 if totalPurged == 0 && totalMoved == 0 && allFailures.isEmpty {
                     self.message = "所选项目已不存在，已从列表中移除"
                 } else {
@@ -1484,7 +1511,8 @@ final class ScanStore: ObservableObject {
                 self.refreshDisplayVolumes()
                 self.reconciler.refreshUserBlackHoles()
                 if outcome.movedCount > 0 {
-                    self.message = "已将 \(outcome.movedCount) 项 AI 历史数据（约 \(ByteFormat.string(outcome.movedBytes))）移到废纸篓，需要时可恢复。"
+                    let tail = outcome.failedCount > 0 ? "，另有 \(outcome.failedCount) 项未能移动（请检查权限或文件状态）。" : "，需要时可恢复。"
+                    self.message = "已将 \(outcome.movedCount) 项 AI 历史数据（约 \(ByteFormat.string(outcome.movedBytes))）移到废纸篓\(tail)"
                 } else {
                     self.message = "未能移动所选 AI 历史数据，请检查权限或文件状态。"
                 }
@@ -2096,23 +2124,36 @@ final class ScanStore: ObservableObject {
                     await MainActor.run { self?.cleanedCount = count }
                 }
             )
+            let remeasured = TrashService.remeasureRemaining(for: outcome.maybePartialFailureIDs, among: items)
             await MainActor.run {
                 guard let self else { return }
                 self.isCleaning = false
                 self.cleaningCurrentItem = ""
                 self.cleaningCurrentBytes = 0
-                let removedIDs = Set(outcome.purgedIDs + outcome.gone)
+                let removedIDs = Set(outcome.purgedIDs + outcome.gone).union(remeasured.gone)
+                let remainingFailures = outcome.failures.filter { !remeasured.gone.contains($0.id) }
                 self.selectedCleanupIDs.subtract(removedIDs)
-                self.updateResult(removing: removedIDs, adding: [])
-                self.failureReasons = Dictionary(outcome.failures.map { ($0.id, $0.reason) }, uniquingKeysWith: { first, _ in first })
+                self.selectedCleanupIDs.subtract(remainingFailures.map(\.id))
+                self.updateResult(removing: removedIDs, adding: [], updating: remeasured.updated)
+                self.failureReasons = Dictionary(remainingFailures.map { ($0.id, $0.reason) }, uniquingKeysWith: { first, _ in first })
                 CleanupLog.record("直接清理缓存", moved: outcome.purgedEntries,
-                                  failedCount: outcome.failures.count, failures: outcome.failures, volumes: outcome.volumes,
+                                  failedCount: remainingFailures.count, failures: remainingFailures, volumes: outcome.volumes,
                                   disposition: .purged)
                 self.refreshDisplayVolumes()
-                if outcome.purgedCount == 0 && outcome.failures.isEmpty {
+                if outcome.purgedCount == 0 && remainingFailures.isEmpty {
                     self.message = "所选缓存已不存在，已从列表中移除"
                 } else {
-                    self.cleanupReport = outcome.report
+                    var adjustedReport = outcome.report
+                    if !remeasured.gone.isEmpty {
+                        adjustedReport = CleanupReport(
+                            movedCount: outcome.moved.count, movedBytes: outcome.bytes, failures: remainingFailures,
+                            openApps: outcome.openApps, recreatedCount: outcome.recreatedCount,
+                            alreadyGoneCount: outcome.gone.count + remeasured.gone.count,
+                            purgedCount: outcome.purgedCount, purgedBytes: outcome.purgedBytes,
+                            volumeReadings: outcome.volumes
+                        )
+                    }
+                    self.cleanupReport = adjustedReport
                 }
             }
         }
@@ -2155,25 +2196,37 @@ final class ScanStore: ObservableObject {
                     await MainActor.run { self?.cleanedCount = count }
                 }
             )
+            let remeasured = TrashService.remeasureRemaining(for: outcome.maybePartialFailureIDs, among: items)
             await MainActor.run {
                 guard let self else { return }
                 self.isCleaning = false
                 self.cleaningCurrentItem = ""
                 self.cleaningCurrentBytes = 0
-                let removedIDs = Set(outcome.moved.map(\.item.id) + outcome.gone)
+                let removedIDs = Set(outcome.moved.map(\.item.id) + outcome.gone).union(remeasured.gone)
+                let remainingFailures = outcome.failures.filter { !remeasured.gone.contains($0.id) }
                 self.selectedCleanupIDs.subtract(removedIDs)
+                self.selectedCleanupIDs.subtract(remainingFailures.map(\.id))
                 self.cachedFullLargeItems.removeAll { removedIDs.contains($0.id) }
                 // No rescan: drop what moved (or was already gone) and keep the user where they were.
-                // Failed items stay, with the reason.
-                self.updateResult(removing: removedIDs, adding: [])
-                self.failureReasons = Dictionary(outcome.failures.map { ($0.id, $0.reason) }, uniquingKeysWith: { first, _ in first })
+                // Failed items stay unchecked with their re-measured size and reason.
+                self.updateResult(removing: removedIDs, adding: [], updating: remeasured.updated)
+                self.failureReasons = Dictionary(remainingFailures.map { ($0.id, $0.reason) }, uniquingKeysWith: { first, _ in first })
                 self.undoable = outcome.moved
                 CleanupLog.record("清理", moved: outcome.moved.map { ($0.item.url, $0.item.cleanupBytes) },
-                                  failedCount: outcome.failures.count, failures: outcome.failures, volumes: outcome.volumes)
-                if outcome.moved.isEmpty && outcome.failures.isEmpty {
+                                  failedCount: remainingFailures.count, failures: remainingFailures, volumes: outcome.volumes)
+                if outcome.moved.isEmpty && remainingFailures.isEmpty {
                     self.message = "所选项目已不存在，已从列表中移除"
                 } else {
-                    self.cleanupReport = outcome.report
+                    let report: CleanupReport = remeasured.gone.isEmpty
+                        ? outcome.report
+                        : CleanupReport(
+                            movedCount: outcome.moved.count, movedBytes: outcome.bytes, failures: remainingFailures,
+                            openApps: outcome.openApps, recreatedCount: outcome.recreatedCount,
+                            alreadyGoneCount: outcome.gone.count + remeasured.gone.count,
+                            purgedCount: outcome.purgedCount, purgedBytes: outcome.purgedBytes,
+                            volumeReadings: outcome.volumes
+                        )
+                    self.cleanupReport = report
                 }
             }
         }
@@ -2266,14 +2319,22 @@ final class ScanStore: ObservableObject {
     }
 
     /// Edits the shown result in place after a cleanup or undo, and saves it as this location's result.
-    private func updateResult(removing ids: Set<URL>, adding items: [ScanItem]) {
-        guard let value = result, !(ids.isEmpty && items.isEmpty) else { return }
-        let kept = value.items.filter { !ids.contains($0.id) }
-        let removedBytes = Self.sum(value.items.filter { ids.contains($0.id) })
+    private func updateResult(removing ids: Set<URL>, adding items: [ScanItem],
+                              updating: [URL: (logical: Int64, allocated: Int64)] = [:]) {
+        guard let value = result, !(ids.isEmpty && items.isEmpty && updating.isEmpty) else { return }
+        let kept = value.items.filter { !ids.contains($0.id) }.map { item -> ScanItem in
+            guard let fresh = updating[item.id] else { return item }
+            return ScanItem(id: item.id, url: item.url, kind: item.kind, risk: item.risk,
+                            bytes: fresh.logical, note: item.note, canTrash: item.canTrash,
+                            identity: item.identity, modified: item.modified,
+                            allocatedBytes: fresh.allocated, swiftModuleStamp: item.swiftModuleStamp)
+        }
         let all = (kept + items.filter { item in !kept.contains { $0.id == item.id } }).sorted { $0.bytes > $1.bytes }
-        let total = max(value.totalBytes - removedBytes, 0).addingReportingOverflow(Self.sum(items))
+        let oldSum = Self.sum(value.items)
+        let newSum = Self.sum(all)
+        let total = max(value.totalBytes + (newSum - oldSum), 0)
         let updated = ScanResult(root: value.root, isQuickScan: value.isQuickScan, items: all,
-                                 totalBytes: total.overflow ? Int64.max : total.partialValue, volumeTotalBytes: value.volumeTotalBytes,
+                                 totalBytes: total, volumeTotalBytes: value.volumeTotalBytes,
                                  volumeFreeBytes: value.volumeFreeBytes, skippedCount: value.skippedCount,
                                  scannedCount: value.scannedCount, scannedAt: value.scannedAt, chatApps: value.chatApps,
                                  availableBytes: value.availableBytes)

@@ -179,6 +179,9 @@ struct DevMaintenancePage: View {
     }
 
     private var filteredBuckets: [AIBucket] {
+        if store.devMaintenanceFocusUpdaterOnly {
+            return aiBuckets.filter { $0.id == "updater" }
+        }
         guard appCategoryFilter != .all else { return aiBuckets }
         return aiBuckets.filter { $0.category == appCategoryFilter }
     }
@@ -345,11 +348,31 @@ struct DevMaintenancePage: View {
                 GlassGroup {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(spacing: 8) {
+                            if store.devMaintenanceFocusUpdaterOnly {
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.14)) {
+                                        store.devMaintenanceFocusUpdaterOnly = false
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text("仅查看：过期更新包")
+                                        Image(systemName: "xmark.circle.fill").font(.system(size: 11))
+                                    }
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Theme.cyan))
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击返回全部软件")
+                            }
                             if availableCategories.count > 2 {
                                 ForEach(availableCategories) { category in
-                                    let active = appCategoryFilter == category
+                                    let active = !store.devMaintenanceFocusUpdaterOnly && appCategoryFilter == category
                                     Button {
                                         withAnimation(.easeOut(duration: 0.14)) {
+                                            store.devMaintenanceFocusUpdaterOnly = false
                                             appCategoryFilter = category
                                         }
                                     } label: {
@@ -385,15 +408,27 @@ struct DevMaintenancePage: View {
 
                         if filteredBuckets.isEmpty {
                             VStack(spacing: 8) {
-                                Image(systemName: "square.stack.3d.up")
+                                Image(systemName: store.devMaintenanceFocusUpdaterOnly ? "checkmark.seal.fill" : "square.stack.3d.up")
                                     .font(.system(size: 28))
-                                    .foregroundStyle(Theme.ink3)
-                                Text("尚未扫描到应用缓存或深度空间占用").font(.system(size: 15, weight: .semibold))
-                                Text("点击左侧「深度体检」执行全盘扫描，即可按软件查看微信、剪映、达芬奇、Adobe 及开发工具的缓存与空间占用。")
+                                    .foregroundStyle(store.devMaintenanceFocusUpdaterOnly ? Theme.green : Theme.ink3)
+                                Text(store.devMaintenanceFocusUpdaterOnly ? "当前没有独立的过期更新包" : "尚未扫描到应用缓存或深度空间占用")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text(store.devMaintenanceFocusUpdaterOnly
+                                     ? "点击下方按钮返回全部软件视图。"
+                                     : "点击左侧「深度体检」执行全盘扫描，即可按软件查看微信、剪映、达芬奇、Adobe 及开发工具的缓存与空间占用。")
                                     .font(.system(size: 13))
                                     .foregroundStyle(Theme.ink2)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: 520)
+                                if store.devMaintenanceFocusUpdaterOnly {
+                                    Button("显示全部软件") {
+                                        withAnimation(.easeOut(duration: 0.14)) {
+                                            store.devMaintenanceFocusUpdaterOnly = false
+                                        }
+                                    }
+                                    .buttonStyle(ToolbarButtonStyle(tinted: true))
+                                    .padding(.top, 4)
+                                }
                             }
                             .frame(maxWidth: .infinity, minHeight: 220)
                             .glass(radius: 16)

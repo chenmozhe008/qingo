@@ -819,6 +819,12 @@ struct SmartCleanHomeView: View {
                         zoneOneSafeCleanup(safe: safe, compact: compact)
                     }
 
+                    // Failed/blocked items from the last cleanup are surfaced calmly in BOTH Quick Clean and Deep Check,
+                    // separated from the one-click total so users never get stuck in a retry loop.
+                    if !store.failedCacheItems.isEmpty || !store.deferredOrphanFailures.isEmpty {
+                        failedItemsSection
+                    }
+
                     // Zone 2: Quick Scan shows quiet Deep Check guide; Deep Scan shows horizontal lightweight specialty cards
                     if result.isQuickScan {
                         quickToDeepUpgradeCard
@@ -979,24 +985,38 @@ struct SmartCleanHomeView: View {
                 }
 
             } else if !hasAnythingSafe {
+                let failedCaches = store.failedCacheItems
+                let failedCount = failedCaches.count + store.deferredOrphanFailures.count
+                let failedBytes = ScanStore.cleanupSum(failedCaches)
+                let isWarning = lowSpace || failedCount > 0
+                let badgeText: String = {
+                    if failedCount > 0 { return "常规缓存已处理 · \(failedCount) 项待处理" }
+                    return lowSpace ? "磁盘剩余空间较少" : "常规缓存已清理"
+                }()
                 HStack(spacing: 6) {
-                    Image(systemName: lowSpace ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                    Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
                         .font(.system(size: 12))
-                    Text(lowSpace ? "磁盘剩余空间较少" : "常规缓存已清理")
+                    Text(badgeText)
                         .font(.system(size: 12, weight: .semibold))
                 }
-                .foregroundStyle(lowSpace ? Theme.amber : Theme.green)
+                .foregroundStyle(isWarning ? Theme.amber : Theme.green)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(Capsule().fill((lowSpace ? Theme.amber : Theme.green).opacity(0.12)))
+                .background(Capsule().fill((isWarning ? Theme.amber : Theme.green).opacity(0.12)))
 
-                Text(discretionaryBytes > 0
-                     ? "另有 \(ByteFormat.string(discretionaryBytes)) 专项空间可按需释放"
-                     : "当前没有可自动清理的缓存")
+                Text(failedCount > 0
+                     ? (failedBytes > 0
+                        ? "其余缓存已清完，另有 \(failedCount) 项（约 \(ByteFormat.string(failedBytes))）未自动清理"
+                        : "其余缓存已清完，另有 \(failedCount) 项未自动清理")
+                     : (discretionaryBytes > 0
+                        ? "另有 \(ByteFormat.string(discretionaryBytes)) 专项空间可按需释放"
+                        : "当前没有可自动清理的缓存"))
                     .font(.system(size: compact ? 20 : 23, weight: .bold))
                     .padding(.top, 10)
 
-                Text("个人大文件、安装包、开发工具缓存与聊天记录不会自动删除，可在下方逐项处理。")
+                Text(failedCount > 0
+                     ? "已自动取消勾选并移至下方「暂未清理的项目」，避免重复失败；可查看原因后重试、在访达查看或选择忽略。"
+                     : "个人大文件、安装包、开发工具缓存与聊天记录不会自动删除，可在下方逐项处理。")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.ink2)
                     .padding(.top, 6)
@@ -1087,12 +1107,6 @@ struct SmartCleanHomeView: View {
                 }
                 .padding(.top, 16)
 
-            }
-            if let failure = store.deferredOrphanFailures.first {
-                let count = store.deferredOrphanFailures.count
-                Label(count == 1 ? "\(failure.name)：\(failure.reason)" : "\(count) 项残留暂不可一键清理；\(failure.name)：\(failure.reason)",
-                      systemImage: "exclamationmark.circle")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).padding(.top, 8)
             }
             runtimeSpaceDetails
         }
@@ -1403,6 +1417,111 @@ struct SmartCleanHomeView: View {
         }
     }
 
+    // MARK: Zone 1.5 — Failed / Deferred Items (Separated From One-Click Total)
+
+    private var failedItemsSection: some View {
+        let failedCaches = store.failedCacheItems
+        let orphanFailures = store.deferredOrphanFailures
+        let totalCount = failedCaches.count + orphanFailures.count
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.amber)
+                Text("暂未清理的项目（\(totalCount) 项）")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text("已自动取消勾选，不计入上方可一键清理空间")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink3)
+            }
+            .padding(.horizontal, 2)
+
+            VStack(spacing: 0) {
+                ForEach(Array(failedCaches.enumerated()), id: \.element.id) { idx, item in
+                    if idx > 0 { InsetHairlineDivider(leading: 54) }
+                    let info = ItemPresentation.info(for: item)
+                    let reason = store.failureReasons[item.id] ?? "未能清理"
+                    HStack(spacing: 11) {
+                        if let icon = info.icon {
+                            Image(nsImage: icon).resizable().frame(width: 28, height: 28)
+                        } else {
+                            IconTile(symbol: info.symbol, tint: Theme.amber, size: 28)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(info.title)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            Text("未清理：\(reason)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.amber)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Text(ByteFormat.string(item.cleanupBytes))
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(Theme.ink2)
+                            .monospacedDigit()
+                        Button("重试") {
+                            store.retryFailedCacheItem(item)
+                        }
+                        .buttonStyle(ToolbarButtonStyle(tinted: true))
+                        .disabled(store.isCleaning)
+                        Button("在访达中显示", systemImage: "folder") {
+                            store.revealInFinder(item.url)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.ink2)
+                        .help("在访达中显示")
+                        Button("忽略") {
+                            store.ignore([item])
+                        }
+                        .buttonStyle(ToolbarButtonStyle(tinted: false))
+                        .disabled(store.isCleaning)
+                        .help("不再将此项纳入扫描与清理")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+
+                ForEach(Array(orphanFailures.enumerated()), id: \.element.id) { idx, failure in
+                    if idx > 0 || !failedCaches.isEmpty { InsetHairlineDivider(leading: 54) }
+                    HStack(spacing: 11) {
+                        IconTile(symbol: "archivebox.fill", tint: Theme.amber, size: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(failure.name)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
+                            Text("未清理：\(failure.reason)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.amber)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Button("在访达中显示", systemImage: "folder") {
+                            store.revealInFinder(failure.id)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.ink2)
+                        .help("在访达中显示")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+            }
+            .appleGroupedCard(radius: 14)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.amber.opacity(0.22), lineWidth: 1)
+            )
+        }
+    }
+
     // MARK: Zone 2A — Quiet Deep Check Guide Strip for Quick Clean
 
     private var quickToDeepUpgradeCard: some View {
@@ -1544,31 +1663,52 @@ struct SmartCleanHomeView: View {
             ))
         }
 
-        // 4) Uninstalled App Leftovers & Stale Updaters
+        // 4) Uninstalled App Leftovers (always navigates straight to Apps -> Leftovers)
         let leftoverBytes = store.safeOrphanBytes
-        let staleUpdaterBytes = (store.aiHiddenReport?.findings ?? [])
-            .filter { $0.toolID == "updater" }
-            .reduce(Int64(0)) { $0 + $1.bytes }
-        let residualBytes = leftoverBytes + staleUpdaterBytes
-        if residualBytes > 0 {
+        if leftoverBytes > 0 {
+            let orphanCount = store.safeOrphanGroups.count
             cards.append(SpecialtyCardItem(
-                id: "leftovers-updaters",
-                symbol: "clock.badge.checkmark",
+                id: "leftovers",
+                symbol: "archivebox.fill",
                 tint: Theme.indigo,
-                value: ByteFormat.string(residualBytes),
-                title: "已卸载残留与旧更新",
-                subtitle: "已删软件残留与超 7 天未安装更新包",
+                value: ByteFormat.string(leftoverBytes),
+                title: "已卸载软件残留",
+                subtitle: orphanCount > 0 ? "\(orphanCount) 款已删软件的遗留文件" : "已删软件残留，移至废纸篓可恢复",
                 isBusy: false,
                 quickActionLabel: nil,
                 quickAction: nil,
                 action: {
-                    if leftoverBytes >= staleUpdaterBytes {
-                        store.appsSystemTab = .leftovers
-                        store.openFromOverview(.apps)
-                    } else {
-                        store.devMaintenanceTab = .ai
-                        store.openFromOverview(.devMaintenance)
-                    }
+                    store.appsSystemTab = .leftovers
+                    store.openFromOverview(.apps)
+                }
+            ))
+        }
+
+        // 5) Ungrouped Stale Updaters (exclude paths already shown read-only inside an app card like Codex)
+        let coveredAppReadOnlyPaths = Set(
+            store.shownItems
+                .filter { $0.kind == .review && CreativeApp.of($0) != nil }
+                .map { CanonicalPath.url($0.url).path }
+        )
+        let ungroupedUpdaters = (store.aiHiddenReport?.findings ?? []).filter {
+            $0.toolID == "updater" && !coveredAppReadOnlyPaths.contains(CanonicalPath.url($0.url).path)
+        }
+        let ungroupedUpdaterBytes = ungroupedUpdaters.reduce(Int64(0)) { $0 + $1.bytes }
+        if ungroupedUpdaterBytes > 0 {
+            cards.append(SpecialtyCardItem(
+                id: "stale-updaters",
+                symbol: "arrow.down.circle.fill",
+                tint: Theme.cyan,
+                value: ByteFormat.string(ungroupedUpdaterBytes),
+                title: "过期更新包（仅查看）",
+                subtitle: "\(ungroupedUpdaters.count) 项 · 超 7 天未安装",
+                isBusy: false,
+                quickActionLabel: nil,
+                quickAction: nil,
+                action: {
+                    store.devMaintenanceTab = .ai
+                    store.devMaintenanceFocusUpdaterOnly = true
+                    store.openFromOverview(.devMaintenance)
                 }
             ))
         }
@@ -1889,40 +2029,69 @@ struct SmartCleanHomeView: View {
             .padding(11)
             .appleGroupedCard(radius: 12)
         } else if let report = store.cleanupReport {
-            HStack(spacing: 10) {
-                let ok = report.totalClearedCount > 0
-                Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(ok ? Theme.green : Theme.amber)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(report.actionSummary)
-                        .font(.system(size: 13, weight: .semibold))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    let ok = report.totalClearedCount > 0
+                    Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(ok ? Theme.green : Theme.amber)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(report.actionSummary)
+                            .font(.system(size: 13, weight: .semibold))
+                        if report.movedCount > 0 {
+                            Text("移到废纸篓的文件仍占用磁盘空间。")
+                                .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        }
+                        ForEach(report.measuredSpaceChanges, id: \.id) { reading in
+                            Text(reading.text)
+                                .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        }
+                        if report.recreatedCount > 0 {
+                            Text("\(report.recreatedCount) 项的原位置已生成新缓存。")
+                                .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        } else if !report.openApps.isEmpty {
+                            Text("运行中的应用可能重新生成缓存。")
+                                .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        }
+                        if report.alreadyGoneCount > 0 {
+                            Text("\(report.alreadyGoneCount) 项已不存在，已更新扫描结果。")
+                                .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        }
+                    }
+                    Spacer()
                     if report.movedCount > 0 {
-                        Text("移到废纸篓的文件仍占用磁盘空间。")
-                            .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                        Button("打开废纸篓") { store.openTrash() }.buttonStyle(ResultActionButtonStyle())
                     }
-                    ForEach(report.measuredSpaceChanges, id: \.id) { reading in
-                        Text(reading.text)
-                            .font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                    if !store.undoable.isEmpty {
+                        Button(store.isPurging ? "正在删除…" : "永久删除本次项目") { store.purgeLastTrashed() }
+                            .buttonStyle(ResultActionButtonStyle())
+                            .disabled(store.isRestoring || store.isPurging)
+                        Button(store.isRestoring ? "正在恢复…" : "撤销") { store.undoLastCleanup() }
+                            .buttonStyle(ToolbarButtonStyle(tinted: false))
+                            .disabled(store.isRestoring || store.isPurging)
                     }
+                    Button { store.cleanupReport = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Theme.ink3)
                 }
-                Spacer()
-                if report.movedCount > 0 {
-                    Button("打开废纸篓") { store.openTrash() }.buttonStyle(ResultActionButtonStyle())
+
+                if !report.failures.isEmpty {
+                    let grouped = Dictionary(grouping: report.failures, by: \.reason)
+                        .sorted { $0.value.count == $1.value.count ? $0.key < $1.key : $0.value.count > $1.value.count }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(grouped, id: \.key) { reason, items in
+                            let previewNames = items.prefix(3).map(\.name).joined(separator: "、")
+                            let suffix = items.count > 3 ? " 等" : ""
+                            Text("\(items.count) 项未清理：\(reason)（\(previewNames)\(suffix)）")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.amber)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(.leading, 26)
                 }
-                if !store.undoable.isEmpty {
-                    Button(store.isPurging ? "正在删除…" : "永久删除本次项目") { store.purgeLastTrashed() }
-                        .buttonStyle(ResultActionButtonStyle())
-                        .disabled(store.isRestoring || store.isPurging)
-                    Button(store.isRestoring ? "正在恢复…" : "撤销") { store.undoLastCleanup() }
-                        .buttonStyle(ToolbarButtonStyle(tinted: false))
-                        .disabled(store.isRestoring || store.isPurging)
-                }
-                Button { store.cleanupReport = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(.plain).foregroundStyle(Theme.ink3)
             }
-            .padding(11)
+            .padding(12)
             .appleGroupedCard(radius: 12)
         } else if let msg = reconciler.message ?? storageTools.message ?? store.message {
             let isWarning = msg.contains("失败") || msg.contains("未能") || msg.contains("取消") || msg.contains("未获得")
@@ -2181,7 +2350,7 @@ struct UnifiedCleanListView: View {
     }
 
     private var cleanableSelectable: [ScanItem] {
-        allCleanable.filter { store.isSelectable($0) }
+        allCleanable.filter { store.isSelectable($0) && store.failureReasons[$0.id] == nil }
     }
 
     private var allSafePicked: Bool {
@@ -2359,7 +2528,7 @@ struct UnifiedCleanListView: View {
     }
 
     private func categoryCard(_ category: JunkCategory, items: [ScanItem]) -> some View {
-        let selectable = items.filter { store.isSelectable($0) }
+        let selectable = items.filter { store.isSelectable($0) && store.failureReasons[$0.id] == nil }
         let picked = selectable.filter { store.isPicked($0.id) }
         let allOn = !selectable.isEmpty && picked.count == selectable.count
         let expanded = store.expandedJunkCategories.contains(category.id)
@@ -2492,10 +2661,15 @@ struct UnifiedCleanListView: View {
 
     private func cacheRow(_ item: ScanItem) -> some View {
         let blocked = store.deferredBrowsers[item.id]
+        let failure = store.failureReasons[item.id]
         let picked = store.isPicked(item.id)
         let info = ItemPresentation.info(for: item)
         return HStack(spacing: 11) {
-            if blocked == nil {
+            if let _ = failure {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.amber)
+                    .frame(width: 18)
+            } else if blocked == nil {
                 ToolCheckbox(on: picked)
                     .onTapGesture { store.toggleSelection(item) }
             } else {
@@ -2506,19 +2680,26 @@ struct UnifiedCleanListView: View {
             if let icon = info.icon {
                 Image(nsImage: icon).resizable().frame(width: 26, height: 26)
             } else {
-                IconTile(symbol: info.symbol, tint: Theme.blue, size: 26)
+                IconTile(symbol: info.symbol, tint: failure != nil ? Theme.amber : Theme.blue, size: 26)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(info.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
-                Text(blocked.map { "退出 \($0) 后可释放" } ?? item.note)
+                Text(failure.map { "未清理：\($0)" } ?? blocked.map { "退出 \($0) 后可释放" } ?? item.note)
                     .font(.system(size: 12))
-                    .foregroundStyle(blocked != nil ? Theme.amber : Theme.ink2)
+                    .foregroundStyle((failure != nil || blocked != nil) ? Theme.amber : Theme.ink2)
                     .lineLimit(1)
             }
             Spacer(minLength: 10)
             Text(ByteFormat.string(item.cleanupBytes))
                 .font(.system(size: 13.5, weight: .semibold))
                 .monospacedDigit()
+            if failure != nil {
+                Button("重试") {
+                    store.retryFailedCacheItem(item)
+                }
+                .buttonStyle(ToolbarButtonStyle(tinted: true))
+                .disabled(store.isCleaning)
+            }
             Button("在访达中显示", systemImage: "folder") {
                 store.revealInFinder(item.url)
             }
@@ -2531,9 +2712,12 @@ struct UnifiedCleanListView: View {
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture {
-            if blocked == nil { store.toggleSelection(item) }
+            if blocked == nil && failure == nil { store.toggleSelection(item) }
         }
         .contextMenu {
+            if failure != nil {
+                Button("重试清理") { store.retryFailedCacheItem(item) }
+            }
             Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             Button("不再清理此项") { store.ignore([item]) }
         }

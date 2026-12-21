@@ -167,6 +167,112 @@ struct CleanupFollowupTests {
         #expect(next.progress == nil && next.items.isEmpty)
     }
 
+    @Test func directPurgeRemovesReadOnlyGoStyleModuleCacheDirectories() async throws {
+        try await withHomeAsync { home in
+            let cacheRoot = home.appending(path: "Library/Caches/FixtureBuild")
+            let modDir = cacheRoot.appending(path: "gopath/pkg/mod/example.org@v1.0.0/sub")
+            let modFile = modDir.appending(path: "file.go")
+            let pkgDir = modDir.deletingLastPathComponent()
+            try file(modFile, Data(repeating: 0x42, count: 4096))
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: modFile.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: modDir.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: pkgDir.path)
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pkgDir.path)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: modDir.path)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: modFile.path)
+            }
+
+            let policy = SafetyPolicy(home: home)
+            let identity = try #require(TrashService.currentIdentity(cacheRoot))
+            let item = ScanItem(id: cacheRoot, url: cacheRoot, kind: .cache, risk: .b, bytes: 4096,
+                                note: "应用缓存，下次使用时自动重建。", canTrash: true, identity: identity, allocatedBytes: 4096)
+            let outcome = await TrashService.purgeAll([item], policy: policy)
+            #expect(outcome.purgedCount == 1)
+            #expect(outcome.failures.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: cacheRoot.path))
+        }
+    }
+
+    @Test func directPurgeRefusesLockedFilesWithClearReasonAndDoesNotMaskError() async throws {
+        try await withHomeAsync { home in
+            let cacheRoot = home.appending(path: "Library/Caches/LockedCache")
+            let lockedFile = cacheRoot.appending(path: "locked.dat")
+            try file(lockedFile, Data(repeating: 0x55, count: 2048))
+            let rc = chflags(lockedFile.path, UInt32(UF_IMMUTABLE))
+            #expect(rc == 0)
+            defer { _ = chflags(lockedFile.path, 0) }
+
+            let policy = SafetyPolicy(home: home)
+            let identity = try #require(TrashService.currentIdentity(cacheRoot))
+            let item = ScanItem(id: cacheRoot, url: cacheRoot, kind: .cache, risk: .b, bytes: 2048,
+                                note: "应用缓存，下次使用时自动重建。", canTrash: true, identity: identity, allocatedBytes: 2048)
+            let outcome = await TrashService.purgeAll([item], policy: policy)
+            #expect(outcome.purgedCount == 0)
+            #expect(outcome.failures.count == 1)
+            #expect(outcome.failures.first?.reason.contains("锁定") == true)
+            #expect(FileManager.default.fileExists(atPath: lockedFile.path))
+        }
+    }
+
+    @Test @MainActor func failedCacheItemsAreExcludedFromEligibleItemsAndRemeasured() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let home = CanonicalPath.url(tmp)
+
+        let cacheRoot = home.appending(path: "Library/Caches/PartialCache")
+        let writableFile = cacheRoot.appending(path: "writable.bin")
+        let lockedFile = cacheRoot.appending(path: "locked.bin")
+        try file(writableFile, Data(repeating: 0x11, count: 32_768))
+        try file(lockedFile, Data(repeating: 0x22, count: 4_096))
+        let rc = chflags(lockedFile.path, UInt32(UF_IMMUTABLE))
+        #expect(rc == 0)
+        defer { _ = chflags(lockedFile.path, 0) }
+
+        let policy = SafetyPolicy(home: home)
+        let store = ScanStore(policy: policy)
+        store.minShownBytes = 0
+        store.includeOrphansInSmartClean = false
+        store.setRoot(home)
+        let scanned = try DiskScanner(policy: policy).scanKnownCaches()
+        let initialBytes = try #require(scanned.items.first(where: { $0.url.path == cacheRoot.path })?.bytes)
+        store.result = scanned
+        store.selectAllEligible()
+        #expect(store.eligibleItems.count == 1)
+
+        store.triggerSmartClean()
+        while store.isCleaning {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(store.eligibleItems.isEmpty)
+        #expect(store.selectedCacheItems.isEmpty)
+        #expect(store.failedCacheItems.count == 1)
+        let remaining = try #require(store.failedCacheItems.first)
+        #expect(remaining.bytes < initialBytes)
+        #expect(store.failureReasons[remaining.id]?.contains("锁定") == true)
+
+        store.ignore([remaining])
+        #expect(store.failedCacheItems.isEmpty)
+        #expect(store.failureReasons[remaining.id] == nil)
+    }
+
+    @Test func recreatedCacheCountRecognizesDirectPurgeAndOneClickActions() throws {
+        try withHome { home in
+            let cache = home.appending(path: "Library/Caches/RecreatedApp")
+            try file(cache.appending(path: "data"), Data([1]))
+            let identity = try #require(TrashService.currentIdentity(cache))
+            let item = ScanItem(id: cache, url: cache, kind: .cache, risk: .b, bytes: 1,
+                                note: "", canTrash: true, identity: identity)
+            let moved = [CleanupLog.Entry.Moved(path: CleanupLog.display(cache), bytes: 1)]
+            let older = CleanupLog.Entry(date: Date().addingTimeInterval(-60), action: "直接清理缓存", moved: moved, failedCount: 0, disposition: .purged)
+            let newer = CleanupLog.Entry(date: Date().addingTimeInterval(60), action: "直接清理缓存", moved: moved, failedCount: 0, disposition: .purged)
+            #expect(CleanupLog.recreatedCacheCount(in: [item], entries: [older]) == 1)
+            #expect(CleanupLog.recreatedCacheCount(in: [item], entries: [newer]) == 0)
+        }
+    }
+
     private func file(_ url: URL, _ bytes: Data) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try bytes.write(to: url)
@@ -177,5 +283,12 @@ struct CleanupFollowupTests {
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
         try body(CanonicalPath.url(tmp))
+    }
+
+    private func withHomeAsync(_ body: (URL) async throws -> Void) async throws {
+        let tmp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try await body(CanonicalPath.url(tmp))
     }
 }

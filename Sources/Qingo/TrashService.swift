@@ -66,7 +66,13 @@ struct TrashService {
         let url = try validateDeletionTarget(item, allowDecided: false) {
             guard Self.currentIdentity(item.url) == item.identity else { throw TrashError.changed }
         }
-        try FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch where Self.isPermissionError(error) {
+            // Go/Cargo/etc. module caches inside ~/Library/Caches often mark user-owned subdirectories 0555/0444.
+            // Retry with a strict, symlink-safe, same-device, uid-checked removal that adds owner rwx before unlinking.
+            try Self.removeUserOwnedReadOnlyCacheTree(at: url, expectedDevice: item.identity.device, policy: policy)
+        }
     }
 
     /// Moves items one at a time; anything changed, protected or (for large files) in use is reported, not moved.
@@ -122,10 +128,18 @@ struct TrashService {
             } catch TrashError.gone {
                 outcome.gone.append(item.id)
             } catch {
-                let reasonText = directPurge && error as? TrashError == nil
-                    ? "无法直接清理"
-                    : reason(for: error)
+                let reasonText = reason(for: error, directPurge: directPurge)
                 outcome.failures.append(CleanupReport.Failure(id: item.id, name: item.name, reason: reasonText))
+                let isPreflight: Bool = {
+                    guard let trashError = error as? TrashError else { return false }
+                    switch trashError {
+                    case .notEligible, .changed, .inUse, .browserRunning, .usageUnknown, .gone: return true
+                    case .locked, .notOwned: return false
+                    }
+                }()
+                if !isPreflight {
+                    outcome.maybePartialFailureIDs.insert(item.id)
+                }
             }
             await progress(outcome.moved.count + outcome.purgedCount + outcome.failures.count + outcome.gone.count)
         }
@@ -261,20 +275,155 @@ struct TrashService {
     }
 
     /// Short Chinese reason for the cleanup report; raw Foundation messages are long and English.
-    static func reason(for error: Error) -> String {
+    static func reason(for error: Error, directPurge: Bool = false) -> String {
         if let trashError = error as? TrashError { return trashError.errorDescription ?? "未处理" }
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain {
             switch nsError.code {
-            case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: return "没有权限移动"
-            case NSFileNoSuchFileError: return "文件已不存在"
+            case NSFileWriteNoPermissionError, NSFileReadNoPermissionError:
+                return directPurge ? "没有权限清理（可能包含只读或受保护文件）" : "没有权限移动"
+            case NSFileWriteVolumeReadOnlyError:
+                return "磁盘为只读状态"
+            case NSFileNoSuchFileError:
+                return "文件已不存在"
             default: break
             }
         }
-        if nsError.domain == NSPOSIXErrorDomain, [Int(EPERM), Int(EACCES)].contains(nsError.code) {
-            return "没有权限移动"
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch Int32(nsError.code) {
+            case EPERM, EACCES:
+                return directPurge ? "没有权限清理（可能包含只读或受保护文件）" : "没有权限移动"
+            case EBUSY, ETXTBSY:
+                return "正在被其他程序使用"
+            case EROFS:
+                return "磁盘为只读状态"
+            case ENOTEMPTY:
+                return "目录内仍有无法移除的文件"
+            case ENOENT:
+                return "文件已不存在"
+            default: break
+            }
         }
-        return "移到废纸篓失败"
+        return directPurge ? "无法直接清理" : "移到废纸篓失败"
+    }
+
+    private static func isPermissionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain {
+            return [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(nsError.code)
+        }
+        if nsError.domain == NSPOSIXErrorDomain {
+            return [Int(EPERM), Int(EACCES)].contains(nsError.code)
+        }
+        return false
+    }
+
+    private static let immutableFlagMask: UInt32 = UInt32(UF_IMMUTABLE | SF_IMMUTABLE)
+
+    private static func removeUserOwnedReadOnlyCacheTree(at root: URL, expectedDevice: UInt64, policy: SafetyPolicy) throws {
+        guard CanonicalPath.isDirect(root),
+              !policy.isProtected(root),
+              !policy.hasProtectedDescendant(root) else {
+            throw TrashError.notEligible
+        }
+        let uid = getuid()
+        var info = stat()
+        guard lstat(root.path, &info) == 0 else {
+            throw errno == ENOENT ? TrashError.gone : NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
+              UInt64(info.st_dev) == expectedDevice else {
+            throw TrashError.changed
+        }
+        guard info.st_uid == uid else { throw TrashError.notOwned }
+        guard (info.st_flags & immutableFlagMask) == 0 else { throw TrashError.locked }
+        try removeDirectoryPostOrder(at: root.path, expectedDevice: expectedDevice, ownerUID: uid)
+    }
+
+    private static func removeDirectoryPostOrder(at path: String, expectedDevice: UInt64, ownerUID: uid_t) throws {
+        var dirInfo = stat()
+        guard lstat(path, &dirInfo) == 0 else {
+            if errno == ENOENT { return }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard (dirInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
+              UInt64(dirInfo.st_dev) == expectedDevice else {
+            throw TrashError.changed
+        }
+        guard dirInfo.st_uid == ownerUID else { throw TrashError.notOwned }
+        guard (dirInfo.st_flags & immutableFlagMask) == 0 else { throw TrashError.locked }
+
+        let requiredMode = dirInfo.st_mode | mode_t(S_IRUSR | S_IWUSR | S_IXUSR)
+        if requiredMode != dirInfo.st_mode {
+            guard chmod(path, requiredMode & 0o7777) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        }
+
+        guard let dir = opendir(path) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var childNames: [String] = []
+        while let entryPtr = readdir(dir) {
+            let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) {
+                    String(cString: $0)
+                }
+            }
+            if name == "." || name == ".." { continue }
+            childNames.append(name)
+        }
+        closedir(dir)
+
+        for name in childNames {
+            let childPath = path == "/" ? "/\(name)" : "\(path)/\(name)"
+            var childInfo = stat()
+            guard lstat(childPath, &childInfo) == 0 else {
+                if errno == ENOENT { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            guard UInt64(childInfo.st_dev) == expectedDevice else {
+                throw TrashError.changed
+            }
+            if (childInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) {
+                try removeDirectoryPostOrder(at: childPath, expectedDevice: expectedDevice, ownerUID: ownerUID)
+            } else {
+                if (childInfo.st_flags & immutableFlagMask) != 0 { throw TrashError.locked }
+                if unlink(childPath) != 0 && errno != ENOENT {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            }
+        }
+
+        if rmdir(path) != 0 && errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
+    /// Re-measures failed items whose removal may have partially deleted contents before hitting an error.
+    static func remeasureRemaining(for ids: Set<URL>, among items: [ScanItem]) -> (gone: Set<URL>, updated: [URL: (logical: Int64, allocated: Int64)]) {
+        var gone = Set<URL>()
+        var updated: [URL: (logical: Int64, allocated: Int64)] = [:]
+        guard !ids.isEmpty else { return (gone, updated) }
+        for item in items where ids.contains(item.id) {
+            var info = stat()
+            if lstat(item.url.path, &info) != 0 {
+                if errno == ENOENT { gone.insert(item.id) }
+                continue
+            }
+            let measured: (logical: Int64, allocated: Int64)
+            if (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) {
+                let summary = FastSizeCalculator.measure(item.url, conservativeHardLinks: true)
+                measured = (summary.logical, summary.allocated)
+            } else {
+                let allocated = Int64(info.st_blocks) * 512
+                measured = (Int64(info.st_size), allocated)
+            }
+            if measured.logical != item.bytes || measured.allocated != item.cleanupBytes {
+                updated[item.id] = measured
+            }
+        }
+        return (gone, updated)
     }
 }
 
@@ -285,6 +434,8 @@ struct CleanupOutcome: Sendable {
     var purgedCount: Int = 0
     var purgedBytes: Int64 = 0
     var failures: [CleanupReport.Failure] = []
+    /// Failed items where removal threw a non-pre-flight error and may have partially deleted files.
+    var maybePartialFailureIDs: Set<URL> = []
     /// Selected items that no longer exist; not a failure.
     var gone: [URL] = []
     var bytes: Int64 = 0
@@ -306,6 +457,8 @@ enum TrashError: LocalizedError, Equatable {
     case browserRunning(String)
     case usageUnknown
     case gone
+    case locked
+    case notOwned
 
     var errorDescription: String? {
         switch self {
@@ -315,6 +468,8 @@ enum TrashError: LocalizedError, Equatable {
         case .browserRunning(let name): "请退出 \(name) 后重试"
         case .usageUnknown: "无法确认是否在使用，已跳过"
         case .gone: "文件已不存在"
+        case .locked: "包含已锁定文件，请先解锁或检查后再试"
+        case .notOwned: "包含其他用户的文件，需手动检查权限"
         }
     }
 }

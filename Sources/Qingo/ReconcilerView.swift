@@ -197,6 +197,7 @@ final class ReconcilerStore: ObservableObject {
             case .trashURLs(let urls):
                 var moved = 0
                 var failed = 0
+                var failureReasons: [String] = []
                 var movedLog: [(URL, Int64)] = []
                 for url in urls {
                     guard CanonicalPath.isDirect(url), FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -208,14 +209,19 @@ final class ReconcilerStore: ObservableObject {
                         movedLog.append((url, size))
                     } catch {
                         failed += 1
+                        let r = TrashService.reason(for: error)
+                        if !failureReasons.contains(r) { failureReasons.append(r) }
                     }
                 }
                 if !movedLog.isEmpty {
                     CleanupLog.record("存储黑洞清理", moved: movedLog, failedCount: failed)
                 }
-                outcomeMessage = failed == 0
-                    ? "已将 \(moved) 项移到废纸篓（可在访达清空废纸篓释放空间）。"
-                    : "已移到废纸篓 \(moved) 项，\(failed) 项未能移动。"
+                if failed == 0 {
+                    outcomeMessage = "已将 \(moved) 项移到废纸篓（可在访达清空废纸篓释放空间）。"
+                } else {
+                    let detail = failureReasons.isEmpty ? "" : "（\(failureReasons.joined(separator: "、"))）"
+                    outcomeMessage = "已移到废纸篓 \(moved) 项，\(failed) 项未能移动\(detail)。"
+                }
 
             case .rebuildSpotlight:
                 do {
@@ -274,9 +280,17 @@ final class ReconcilerStore: ObservableObject {
                 if purge.purgedCount > 0 {
                     CleanupLog.record("清空废纸篓", moved: [], failedCount: purge.failedCount,
                                       disposition: .emptiedTrash, summaryCount: purge.purgedCount, summaryBytes: purge.purgedBytes)
-                    outcomeMessage = "已清空废纸篓，释放约 \(ByteFormat.string(purge.purgedBytes)) 空间。"
+                    var notes: [String] = []
+                    if purge.failedCount > 0 { notes.append("\(purge.failedCount) 项未能清除") }
+                    if purge.skippedOutsideTrash > 0 { notes.append("跳过 \(purge.skippedOutsideTrash) 项异常引用") }
+                    let tail = notes.isEmpty ? "" : "（\(notes.joined(separator: "，"))）"
+                    outcomeMessage = "已清空废纸篓，释放约 \(ByteFormat.string(purge.purgedBytes)) 空间\(tail)。"
+                } else if purge.failedCount > 0 {
+                    outcomeMessage = "部分废纸篓项目（\(purge.failedCount) 项）未能清除，可能正被占用或没有权限。"
+                } else if purge.skippedOutsideTrash > 0 {
+                    outcomeMessage = "已跳过 \(purge.skippedOutsideTrash) 项异常引用，其余废纸篓内容为空。"
                 } else {
-                    outcomeMessage = purge.failedCount > 0 ? "部分废纸篓项目未能清除（可能正被占用）。" : "废纸篓已为空。"
+                    outcomeMessage = "废纸篓已为空。"
                 }
 
             case .probeAdmin:

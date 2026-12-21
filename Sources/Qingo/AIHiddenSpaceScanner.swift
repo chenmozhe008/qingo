@@ -524,7 +524,7 @@ struct AIHiddenSpaceScanner: Sendable {
                                 toolID: "updater",
                                 toolName: "软件更新包",
                                 title: "过期更新包 · \(name)",
-                                detail: "超过 7 天未变动的历史软件更新暂存包，移至废纸篓不影响已安装的软件。",
+                                detail: "超过 7 天未变动的软件更新暂存包，仅显示占用，请在原应用中核对。",
                                 tier: .staleUpdaterOrCloud,
                                 bytes: bytes,
                                 modified: mod
@@ -543,7 +543,7 @@ struct AIHiddenSpaceScanner: Sendable {
                                 toolID: "updater",
                                 toolName: "软件更新包",
                                 title: "过期 Sparkle 更新包 · \(name)",
-                                detail: "超过 7 天的 Sparkle 自动更新暂存包，可安全移至废纸篓。",
+                                detail: "超过 7 天的 Sparkle 更新暂存包，仅显示占用，请在原应用中核对。",
                                 tier: .staleUpdaterOrCloud,
                                 bytes: bytes,
                                 modified: mod

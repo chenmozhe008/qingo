@@ -65,7 +65,8 @@ enum CleanupLog {
     }
 
     static func recreatedCacheCount(in items: [ScanItem], entries: [Entry] = load(), now: Date = Date()) -> Int {
-        guard let entry = entries.first(where: { $0.action == "清理" && !$0.moved.isEmpty }),
+        let relevantActions: Set<String> = ["清理", "直接清理缓存", "一键清理"]
+        guard let entry = entries.first(where: { relevantActions.contains($0.action) && !$0.moved.isEmpty }),
               now.timeIntervalSince(entry.date) < 7 * 86_400 else { return 0 }
         let moved = Set(entry.moved.map(\.path))
         return items.count { item in
