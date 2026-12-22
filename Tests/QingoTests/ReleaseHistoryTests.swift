@@ -66,4 +66,23 @@ struct ReleaseHistoryTests {
         #expect(publishedOnly == Array(dev.dropFirst()))
         #expect(publishedOnly.map(\.id) == ["1.23.0-release"])
     }
+
+    @Test
+    func semverDevPrereleaseOrderingAndMatching() {
+        #expect(UpdateChecker.isNewer("1.26.21-dev.1", than: "1.26.20"))
+        #expect(UpdateChecker.isNewer("1.26.21-dev.2", than: "1.26.21-dev.1"))
+        #expect(UpdateChecker.isNewer("1.26.21", than: "1.26.21-dev.2"))
+        #expect(!UpdateChecker.isNewer("1.26.21-dev.1", than: "1.26.21"))
+        #expect(!UpdateChecker.isNewer("1.26.20", than: "1.26.21-dev.1"))
+        #expect(!UpdateChecker.isNewer("1.26.21-dev.1", than: "1.26.21-dev.1"))
+        let text = """
+        ## 1.26.21-dev.1 · 2026-12-21（开发版）
+        - 本机优化
+        ## 1.26.20 · 2026-12-17
+        - 正式发布
+        """
+        let rows = ReleaseHistory.merge(local: ReleaseHistory.local(text, includeDevelopment: true), online: [])
+        #expect(rows.map(\.version) == ["1.26.21-dev.1", "1.26.20"])
+        #expect(rows[0].matches(version: "1.26.21-dev.1", development: true))
+    }
 }

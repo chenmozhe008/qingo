@@ -477,17 +477,36 @@ final class UpdateChecker: ObservableObject {
         available = automatic && Self.isNewer(release.version, than: current) ? release : nil
     }
 
-    /// Numeric, part by part: 1.10.0 is newer than 1.9.2. A development build ("开发版") never asks.
+    /// Numeric, part by part with optional `-dev.N` pre-release support:
+    /// `1.26.20 < 1.26.21-dev.1 < 1.26.21-dev.2 < 1.26.21`. Non-numeric strings (e.g. "开发版") never ask.
     nonisolated static func isNewer(_ candidate: String, than current: String) -> Bool {
-        let parse = { (value: String) in value.split(separator: ".").map { Int($0) } }
-        let new = parse(candidate), old = parse(current)
-        guard !new.contains(nil), !old.contains(nil), !old.isEmpty else { return false }
-        for index in 0..<max(new.count, old.count) {
-            let a = index < new.count ? new[index]! : 0
-            let b = index < old.count ? old[index]! : 0
+        func parse(_ value: String) -> (core: [Int], dev: Int?)? {
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            let parts = trimmed.components(separatedBy: "-dev.")
+            guard parts.count <= 2 else { return nil }
+            let coreRaw = parts[0].split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+            guard !coreRaw.isEmpty, !coreRaw.contains(nil) else { return nil }
+            let dev: Int?
+            if parts.count == 2 {
+                guard let n = Int(parts[1]), n >= 0 else { return nil }
+                dev = n
+            } else {
+                dev = nil
+            }
+            return (coreRaw.compactMap { $0 }, dev)
+        }
+        guard let new = parse(candidate), let old = parse(current) else { return false }
+        for index in 0..<max(new.core.count, old.core.count) {
+            let a = index < new.core.count ? new.core[index] : 0
+            let b = index < old.core.count ? old.core[index] : 0
             if a != b { return a > b }
         }
-        return false
+        switch (new.dev, old.dev) {
+        case (nil, nil): return false
+        case (nil, .some): return true
+        case (.some, nil): return false
+        case (.some(let a), .some(let b)): return a > b
+        }
     }
 }
 
