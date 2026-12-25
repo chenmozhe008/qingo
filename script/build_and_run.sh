@@ -28,6 +28,9 @@ APP_MACOS="$APP_BUNDLE/Contents/MacOS"
 APP_BINARY="$APP_MACOS/$EXECUTABLE_NAME"
 
 cd "$ROOT_DIR"
+if [[ -f "$HOME/Coding/tools/mac-app-workflow/require-xcode.sh" ]]; then
+  source "$HOME/Coding/tools/mac-app-workflow/require-xcode.sh"
+fi
 # Release build: the debug build is several times slower and made long lists stutter while scrolling.
 swift build -c release -j 2
 BIN_DIR="$(swift build -c release --show-bin-path)"
